@@ -46,17 +46,6 @@ function Export-ClusterBaseline {
     $FunctionName = $MyInvocation.MyCommand
     Write-Log "Starting $FunctionName"
 
-    [string]$LogFile = 'C:\Windows\Build\Logs\ClusterHeartBeatScript.log'
-
-    
-    if (-not (Test-Path -Path $LogFile)) {
-            New-Item -ItemType File -Path $LogFile -Force | Out-Null
-            Write-Log "$LogFile did not exist and has been created."
-    } 
-    else {
-        Write-Log "$LogFile already exists. No action taken."
-    }
-
     if (-not (Test-Path -Path $OutputPath)) {
             New-Item -ItemType Directory -Path $OutputPath | Out-Null
             Write-Log "$OutputPath did not exist and has been created."
