@@ -1193,8 +1193,15 @@ function Disable-OldHeartBeatNIC {
     Disables the legacy HeartBeat-X adapter.
 
     .DESCRIPTION
-    Resolves the HeartBeat-X DNS address, identifies the
-    associated adapter and disables the network interface.
+    Resolves the HeartBeat-X DNS address, validates the replacement
+    HeartBeat network is operational across all cluster nodes and then
+    disables the legacy heartbeat adapter.
+
+    Validation includes:
+    - HeartBeat adapter exists and is Up
+    - HeartBeat adapter has an IPv4 address
+    - All cluster nodes can be reached via their -HB DNS records
+    - All cluster network interfaces report State=Up
 
     .PARAMETER None
     This function does not accept parameters.
@@ -1202,8 +1209,8 @@ function Disable-OldHeartBeatNIC {
     .EXAMPLE
     DisableOldHeartBeatNIC
 
-    Disables the legacy heartbeat adapter.
-
+    Validates the new heartbeat network and disables the legacy
+    HeartBeat-X adapter.
     #>
 
     [CmdletBinding(SupportsShouldProcess)]
@@ -1212,6 +1219,7 @@ function Disable-OldHeartBeatNIC {
     $FunctionName = $MyInvocation.MyCommand
     Write-Log "Starting $FunctionName"
 
+    #
     # Heartbeat DNS record
     #
     $HBName = "$($env:COMPUTERNAME)-HB"
@@ -1223,42 +1231,121 @@ function Disable-OldHeartBeatNIC {
         Write-Log -Severity Error "Failed to resolve DNS name: $HBName"
         Write-Log "Finished $FunctionName"
         return
-    }   
+    }
 
-        Write-Log "Heartbeat DNS IP: $HBIP"
-        $HBNICName = "HeartBeat"
+    Write-Log "Heartbeat DNS IP: $HBIP"
 
-        # Validate HB network before disabling HBX
-        $HBAdapter = Get-NetAdapter -Name $HBNICName -ErrorAction SilentlyContinue
+    $HBNICName = "HeartBeat"
 
-        if (-not $HBAdapter) {
-            Write-Log -Severity Error "HB adapter '$HBNICName' not found. Aborting HBX disable operation."
+    #
+    # Validate replacement heartbeat network
+    #
+    $HBAdapter = Get-NetAdapter -Name $HBNICName -ErrorAction SilentlyContinue
+
+    if (-not $HBAdapter) {
+        Write-Log -Severity Error "HB adapter '$HBNICName' not found. Aborting HBX disable operation."
+        Write-Log "Finished $FunctionName"
+        return
+    }
+
+    if ($HBAdapter.Status -ne 'Up') {
+        Write-Log -Severity Error "HB adapter '$HBNICName' is not Up. Aborting HBX disable operation."
+        Write-Log "Finished $FunctionName"
+        return
+    }
+
+    $HBIPAddress = Get-NetIPAddress `
+        -InterfaceAlias $HBNICName `
+        -AddressFamily IPv4 `
+        -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+
+    if (-not $HBIPAddress) {
+        Write-Log -Severity Error "HB adapter '$HBNICName' has no IPv4 address configured. Aborting HBX disable operation."
+        Write-Log "Finished $FunctionName"
+        return
+    }
+
+    Write-Log "HB adapter '$HBNICName' found with IP $($HBIPAddress.IPAddress)"
+
+    #
+    # Validate heartbeat connectivity to all cluster nodes
+    #
+    try {
+        $ClusterNodes = Get-ClusterNode -ErrorAction Stop
+    }
+    catch {
+        Write-Log -Severity Error "Failed to enumerate cluster nodes."
+        Write-Log "Exception : $($_.Exception.Message)"
+        Write-Log "Finished $FunctionName"
+        return
+    }
+
+    foreach ($Node in $ClusterNodes) {
+
+        if ($Node.Name -eq $env:COMPUTERNAME) {
+            continue
+        }
+
+        $RemoteHBName = "$($Node.Name)-HB"
+
+        try {
+            $RemoteHBIP = (Resolve-DnsName `
+                -Name $RemoteHBName `
+                -Type A `
+                -ErrorAction Stop).IPAddress
+        }
+        catch {
+            Write-Log -Severity Error "Failed to resolve heartbeat DNS record '$RemoteHBName'. Aborting HBX disable operation."
             Write-Log "Finished $FunctionName"
             return
         }
 
-        if ($HBAdapter.Status -ne 'Up') {
-            Write-Log -Severity Error "HB adapter '$HBNICName' is not Up. Aborting HBX disable operation."
+        Write-Log "Testing heartbeat connectivity to $RemoteHBName ($RemoteHBIP)"
+
+        if (-not (Test-Connection `
+                    -ComputerName $RemoteHBIP `
+                    -Count 2 `
+                    -Quiet)) {
+
+            Write-Log -Severity Error "Heartbeat connectivity test failed to node '$($Node.Name)' ($RemoteHBIP). Aborting HBX disable operation."
             Write-Log "Finished $FunctionName"
             return
         }
 
-        $HBIPAddress = Get-NetIPAddress -InterfaceAlias $HBNICName -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-            Select-Object -First 1
+        Write-Log "Heartbeat connectivity verified to $($Node.Name)"
+    }
 
-        if (-not $HBIPAddress) {
-            Write-Log -Severity Error "HB adapter '$HBNICName' has no IPv4 address configured. Aborting HBX disable operation."
+    #
+    # Validate cluster network interfaces
+    #
+    try {
+        $DownInterfaces = Get-ClusterNetworkInterface -ErrorAction Stop |
+            Where-Object {
+                $_.State -ne 'Up'
+            }
+
+        if ($DownInterfaces) {
+
+            foreach ($Interface in $DownInterfaces) {
+                Write-Log -Severity Error "Cluster interface on node '$($Interface.Node)' network '$($Interface.Network)' is '$($Interface.State)'"
+            }
+
+            Write-Log -Severity Error "One or more cluster network interfaces are not Up. Aborting HBX disable operation."
             Write-Log "Finished $FunctionName"
             return
         }
 
-        if (-not (Test-Connection -ComputerName $HBIPAddress.IPAddress -Count 2 -Quiet)) {
-            Write-Log -Severity Error "HB adapter '$HBNICName' is configured but not responding. Aborting HBX disable operation."
-            Write-Log "Finished $FunctionName"
-            return
-        }
+        Write-Log "All cluster network interfaces report State=Up"
+    }
+    catch {
+        Write-Log -Severity Error "Failed to validate cluster network interfaces."
+        Write-Log "Exception : $($_.Exception.Message)"
+        Write-Log "Finished $FunctionName"
+        return
+    }
 
-        Write-Log -Message "HB adapter '$HBNICName' validated successfully. Proceeding with HBX disable."
+    Write-Log "HB network validation completed successfully. Proceeding with HBX disable."
 
     try {
 
@@ -1274,7 +1361,7 @@ function Disable-OldHeartBeatNIC {
             $HBXIP = (Resolve-DnsName $HBXDNS -ErrorAction Stop).IPAddress
         }
         catch {
-            Write-Log "Failed to resolve DNS name: $HBXDNS"
+            Write-Log -Severity Error "Failed to resolve DNS name: $HBXDNS"
             Write-Log "Finished $FunctionName"
             return
         }
@@ -1298,11 +1385,13 @@ function Disable-OldHeartBeatNIC {
         }
 
         if (($Adapters | Measure-Object).Count -gt 1) {
+
             Write-Log -Severity Error "Multiple adapters found with IP address $HBXIP"
+
             $Adapters |
                 Select-Object InterfaceAlias, IPAddress |
                 Format-Table -AutoSize
-                
+
             Write-Log "Finished $FunctionName"
             return
         }
@@ -1312,15 +1401,16 @@ function Disable-OldHeartBeatNIC {
         Write-Log "Legacy heartbeat adapter found: $OldHeartBeat"
 
         #
-        # Safety check
+        # Check adapter state
         #
         $Adapter = Get-NetAdapter `
             -Name $OldHeartBeat `
             -ErrorAction Stop
 
         if ($Adapter.Status -eq 'Disabled') {
+
             Write-Log -Severity Warning "Adapter $OldHeartBeat is already disabled"
-            
+
             Write-Log "Finished $FunctionName"
             return
         }

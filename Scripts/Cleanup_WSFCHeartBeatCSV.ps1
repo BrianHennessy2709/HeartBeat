@@ -1,12 +1,12 @@
 ﻿<#
 
 .FILENAME
-    Cleanuo_WSFCHeartBeatCSV.ps1
+    Cleanup_WSFCHeartBeatCSV.ps1
 .DESCRIPTION
-    Cleans up modules & scripts foor Windws Defender Featue remediation
+    Cleans up modules & scripts for WSFC HeartBeat
 .CHANGE HISTORY
     VERION | DATE   | AUTHOR | DETIALS
-    0.1    | NOV 26 | BH     | TEST
+    1.0    | NOV 26 | BH     | TEST
 
 #>
 
