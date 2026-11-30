@@ -1201,7 +1201,6 @@ function Disable-OldHeartBeatNIC {
     - HeartBeat adapter exists and is Up
     - HeartBeat adapter has an IPv4 address
     - All cluster nodes can be reached via their -HB DNS records
-    - All cluster network interfaces report State=Up
 
     .PARAMETER None
     This function does not accept parameters.
@@ -1314,35 +1313,6 @@ function Disable-OldHeartBeatNIC {
         }
 
         Write-Log "Heartbeat connectivity verified to $($Node.Name)"
-    }
-
-    #
-    # Validate cluster network interfaces
-    #
-    try {
-        $DownInterfaces = Get-ClusterNetworkInterface -ErrorAction Stop |
-            Where-Object {
-                $_.State -ne 'Up'
-            }
-
-        if ($DownInterfaces) {
-
-            foreach ($Interface in $DownInterfaces) {
-                Write-Log -Severity Error "Cluster interface on node '$($Interface.Node)' network '$($Interface.Network)' is '$($Interface.State)'"
-            }
-
-            Write-Log -Severity Error "One or more cluster network interfaces are not Up. Aborting HBX disable operation."
-            Write-Log "Finished $FunctionName"
-            return
-        }
-
-        Write-Log "All cluster network interfaces report State=Up"
-    }
-    catch {
-        Write-Log -Severity Error "Failed to validate cluster network interfaces."
-        Write-Log "Exception : $($_.Exception.Message)"
-        Write-Log "Finished $FunctionName"
-        return
     }
 
     Write-Log "HB network validation completed successfully. Proceeding with HBX disable."
