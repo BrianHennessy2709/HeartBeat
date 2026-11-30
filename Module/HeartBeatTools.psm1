@@ -2879,6 +2879,17 @@ function Add-HeartBeatRouteCSV {
     $FunctionName = $MyInvocation.MyCommand
     Write-Log "Starting $FunctionName"
 
+    try {
+        $CsvPath = "C:\WINDOWS\Build\Config\WSFCHeartBeatCSV\HeartBeatNetworks.csv"
+        $RouteNetworks = Import-Csv $CsvPath -ErrorAction Stop
+        }
+
+    catch {
+        Write-Log -Severity Error "Failed to load CSV file '$CsvPath'"
+        Write-Log "Finished $FunctionName"
+        return
+        }
+
     $CsvPath = "C:\WINDOWS\Build\Config\WSFCHeartBeatCSV\HeartBeatNetworks.csv"
     $RouteNetworks = Import-Csv $CsvPath
 
