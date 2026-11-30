@@ -1086,6 +1086,10 @@ function Write-Log {
     $Date   = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
     $Server = $env:COMPUTERNAME
 
+    if (-not (Test-Path -Path $LogFile)) {
+            New-Item -ItemType File -Path $LogFile -Force | Out-Null
+    }
+
     $LogEntry = "$Date`t$Server`t$FunctionName`t$Severity`t$Message"
 
     switch ($Severity) {
