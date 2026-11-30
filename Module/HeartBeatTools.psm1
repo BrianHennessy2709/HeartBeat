@@ -6,8 +6,8 @@ HeartBeatTools.psm1
 Various PowerShell function to help configure new WSFC HeartBeat network including rollback options
 
 .CHANGE HISTORY
-    VERSION |DATE   |AUTHOR |DETAILS
-    1.0     |N0V 26 |BH
+    VERSION  |DATE   |AUTHOR |DETAILS
+    1.0.0    |N0V 26 |BH
     
 #>
 
@@ -389,7 +389,7 @@ function Set-XHeartBeatNICName {
     This function does not accept parameters.
 
     .EXAMPLE
-    SetXHeartBeatNICName
+    Set-XHeartBeatNICName
 
     Renames the detected HBX adapter to X-HeartBeat.
 
@@ -530,7 +530,7 @@ function Set-HeartBeatNIC {
     This function does not accept parameters.
 
     .EXAMPLE
-    SetHeartBeatNIC
+    Set-HeartBeatNIC
 
     Configures the heartbeat network adapter using the
     DNS record COMPUTERNAME-HB.
@@ -665,6 +665,523 @@ function Set-HeartBeatNIC {
         catch {
             Write-Log -Severity Error $_.Exception.Message
              Write-Log -ErrorVariable Error  "Finished $FunctionName"
+            return
+        }
+    }
+
+    Write-Log "Finished $FunctionName"
+}
+
+function Set-HeartBeatNICCSV {
+
+    <#
+    .SYNOPSIS
+    Configures the HeartBeat network adapter using a CSV file for network information.
+
+    .DESCRIPTION
+    Locates an unassigned adapter, renames it to HeartBeat,
+    configures the IP address from DNS and disables DNS
+    registration on the adapter.
+
+    .PARAMETER None
+    This function does not accept parameters.
+
+    .EXAMPLE
+    Set-HeartBeatNICCSV
+
+    Configures the heartbeat network adapter using the
+    DNS record COMPUTERNAME-HB.
+
+    #>
+
+    [CmdletBinding(SupportsShouldProcess)]
+    param()
+
+    
+
+    $FunctionName = $MyInvocation.MyCommand
+    Write-Log "Starting $FunctionName"
+
+    $NewNicName = "HeartBeat"
+
+    #
+    # Validate target adapter name is not already in use
+    #
+    $ExistingAdapter = Get-NetAdapter -Name $NewNicName -ErrorAction SilentlyContinue
+
+    if ($ExistingAdapter) {
+        Write-Log -Severity Error "Adapter '$NewNicName' already exists."
+        Write-Log "Finished $FunctionName"
+        return
+    }
+
+    #
+    # Heartbeat DNS record
+    #
+    $HBName = "$($env:COMPUTERNAME)-HB"
+
+    try {
+        $HBIP = (Resolve-DnsName $HBName -Type A -ErrorAction Stop).IPAddress
+       
+        }
+    catch {
+        Write-Log -Severity Error "Failed to resolve DNS name: $HBName"
+        Write-Log "Finished $FunctionName"
+        return
+    }
+       
+
+    Write-Log "Heartbeat DNS IP: $HBIP"
+
+    try{
+
+     $CsvPath = "C:\Windows\Build\Config\WSFCHeartBeatCSV\HeartBeatNetworks.csv"
+        $NetworkConfig = Import-Csv $CsvPath
+
+        $HBNetworkAddress = ($HBIP -split '\.')[0..2] -join '.'
+        $HBNetworkAddress += '.0'
+
+        $HBNetworkConfig = $NetworkConfig |
+            Where-Object Network -eq $HBNetworkAddress
+
+            if (-not $HBNetworkConfig) {
+            throw "No network configuration found in '$CsvPath' for network '$HBNetworkAddress'."
+            }
+        }
+        catch
+        {
+         Write-Log -Severity Error "No network configuration found in '$CsvPath' for network '$HBNetworkAddress'."
+        Write-Log "Finished $FunctionName"
+        return
+        }
+    #
+    # Find candidate adapter
+    #
+    $Adapters = Get-NetAdapter |
+        Where-Object Status -eq Up |
+        Where-Object Name -notmatch 'Team|Prod|Management|Data|HeartBeat'
+
+    if (-not $Adapters) {
+        Write-Log -Severity Error "Additional Heartbeat adapter not found"
+        Write-Log "Finished $FunctionName"
+        return
+    }
+
+    if (($Adapters | Measure-Object).Count -gt 1) {
+
+        Write-Log -Severity Error "Multiple possible heartbeat adapters found. Aborting."
+
+        $Adapters |
+            Select-Object Name, InterfaceDescription |
+            Format-Table -AutoSize
+         Write-Log "Finished $FunctionName"
+        return
+    }
+
+    $Adapter = $Adapters[0]
+
+    Write-Log "Selected adapter: $($Adapter.Name)"
+
+    #
+    # Verify adapter does not already contain HB IP
+    #
+    $ExistingIP = Get-NetIPAddress `
+        -InterfaceIndex $Adapter.ifIndex `
+        -AddressFamily IPv4 `
+        -ErrorAction SilentlyContinue |
+        Where-Object IPAddress -eq $HBIP
+
+    if ($ExistingIP) {
+        Write-Log -Severity Error "Adapter already configured with heartbeat IP $HBIP"
+        Write-Log "Finished $FunctionName"
+       return
+    }
+
+    if ($PSCmdlet.ShouldProcess($Adapter.Name, "Configure Heartbeat NIC")) {
+
+        try {
+
+            #
+            # Rename adapter
+            #
+            Rename-NetAdapter `
+                -Name $Adapter.Name `
+                -NewName $NewNicName `
+                -ErrorAction Stop
+
+            #
+            # Remove existing IPv4 addresses
+            #
+            try {
+                $StaticIPs = Get-NetIPAddress `
+                    -InterfaceAlias $NewNicName `
+                    -AddressFamily IPv4 `
+                    -ErrorAction Stop |
+                Where-Object {
+                    $_.PrefixOrigin -eq 'Manual'
+                }
+            }
+            catch {
+                Write-Verbose "No IPv4 addresses found on adapter '$NewNicName'"
+                $StaticIPs = @()
+            }
+
+            if ($StaticIPs.Count -gt 0) {
+                $StaticIPs | Remove-NetIPAddress -Confirm:$false
+            }
+
+            #
+            # Apply address
+            #
+            New-NetIPAddress `
+                -InterfaceAlias $NewNicName `
+                -IPAddress $HBIP `
+                -PrefixLength $HBNetworkConfig.PrefixLength
+
+            Set-DnsClient `
+                -InterfaceAlias $NewNicName `
+                -RegisterThisConnectionsAddress $false
+
+            Write-Log "Heartbeat configured as $HBIP"
+        }
+        catch {
+            Write-Log -Severity Error $_.Exception.Message
+             Write-Log -ErrorVariable Error  "Finished $FunctionName"
+            return
+        }
+    }
+
+    Write-Log "Finished $FunctionName"
+}
+
+function Set-HeartBeatNICfromDNS {
+
+    <#
+    .SYNOPSIS
+    Configures or updates the HeartBeat network adapter using DNS and CSV-based network settings.
+
+    .DESCRIPTION
+    The Set-HeartBeatNICfromDNS function configures the Windows Failover Cluster
+    HeartBeat network adapter using the DNS record COMPUTERNAME-HB and network
+    settings defined in a CSV configuration file.
+
+    If a HeartBeat adapter already exists, the function validates that the adapter's
+    IPv4 address matches the IP address returned by the COMPUTERNAME-HB DNS record.
+    If the address differs, the existing HeartBeat adapter is automatically updated
+    with the correct IP address and prefix length from the CSV configuration.
+
+    If a HeartBeat adapter does not exist, the function locates a suitable
+    unassigned network adapter, renames it to HeartBeat, assigns the IP address
+    defined in DNS, applies the corresponding prefix length from the CSV
+    configuration, and disables DNS registration for the adapter.
+
+    If an adapter already exists with the expected HeartBeat IP address but has
+    been renamed, the function automatically renames the adapter back to HeartBeat.
+
+    This function is designed to be safely re-run and can be used to maintain the
+    desired HeartBeat network configuration after DNS updates, network migrations,
+    or adapter configuration drift.
+
+    .PARAMETER None
+    This function does not accept parameters.
+
+    .EXAMPLE
+    Set-HeartBeatNICfromDNS
+
+    Configures a new HeartBeat adapter using the IP address returned by the
+    COMPUTERNAME-HB DNS record and the matching network configuration from
+    HeartBeatNetworks.csv.
+
+    .EXAMPLE
+    Set-HeartBeatNICfromDNS
+
+    Validates an existing HeartBeat adapter against the COMPUTERNNAME-HB DNS record.
+    If the configured IP address differs from the DNS record, the adapter is
+    automatically reconfigured using the matching network settings from the CSV file.
+
+    .EXAMPLE
+    Set-HeartBeatNICfromDNS
+
+    Detects an adapter that is already configured with the HeartBeat IP address but
+    is not named HeartBeat, and automatically renames it to HeartBeat.
+
+    .NOTES
+    Requirements:
+    - A DNS A record named COMPUTERNAME-HB must exist.
+    - A valid HeartBeatNetworks.csv file must be present.
+    - The CSV file must contain a matching network entry for the DNS IP address.
+    - The function must be run with administrative privileges.
+    - Supports repeated execution and is suitable for automation through Ansible
+      playbooks and Windows Failover Cluster build processes.
+
+    #>
+
+    [CmdletBinding(SupportsShouldProcess)]
+    param()    
+
+    $FunctionName = $MyInvocation.MyCommand
+    Write-Log "Starting $FunctionName"
+
+    $NewNicName = "HeartBeat"
+    $CsvPath = "C:\Windows\Build\Config\WSFCHeartBeatCSV\HeartBeatNetworks.csv"
+
+    try {
+        $NetworkConfig = Import-Csv $CsvPath -ErrorAction Stop
+        }
+
+    catch {
+        Write-Log -Severity Error "Failed to load CSV file '$CsvPath'"
+        Write-Log "Finished $FunctionName"
+        return
+        }
+
+    #
+    # Heartbeat DNS record
+    #
+
+    $HBName = "$($env:COMPUTERNAME)-HB"
+
+    try {
+        $HBIP = (Resolve-DnsName $HBName -Type A -ErrorAction Stop).IPAddress
+       
+        }
+    catch {
+        Write-Log -Severity Error "Failed to resolve DNS name: $HBName"
+        Write-Log "Finished $FunctionName"
+        return
+    }       
+
+    Write-Log "Heartbeat DNS IP: $HBIP"
+
+    #
+    # Validate target adapter name is not already in use
+    #
+
+    $ExistingAdapter = Get-NetAdapter -Name $NewNicName -ErrorAction SilentlyContinue     
+
+    if ($ExistingAdapter) {
+
+        Write-Log "Existing HeartBeat adapter found"
+
+        try {
+            $CurrentHBIP = Get-NetIPAddress `
+                -InterfaceAlias $NewNicName `
+                -AddressFamily IPv4 `
+                -ErrorAction Stop |
+                Where-Object {
+                    $_.IPAddress -notmatch '^169\.254\.'
+                } |
+                Select-Object -ExpandProperty IPAddress -First 1
+        }
+        catch {
+            $CurrentHBIP = $null
+        }
+
+        Write-Log "Current HeartBeat IP: $CurrentHBIP"
+        Write-Log "Expected HeartBeat IP: $HBIP"
+
+        #
+        # Already correct
+        #
+        if ($CurrentHBIP -eq $HBIP) {
+
+            Write-Log "HeartBeat adapter already correctly configured"
+            Write-Log "Finished $FunctionName"
+            return
+        }
+
+        Write-Log -Severity Warning "HeartBeat adapter IP mismatch. Current: $CurrentHBIP Expected: $HBIP"
+
+        if ($PSCmdlet.ShouldProcess($NewNicName, "Update HeartBeat NIC")) {
+
+        try{
+
+        $HBNetworkAddress = ($HBIP -split '\.')[0..2] -join '.'
+        $HBNetworkAddress += '.0'
+
+        $HBNetworkConfig = $NetworkConfig |
+            Where-Object Network -eq $HBNetworkAddress
+
+            if (-not $HBNetworkConfig) {
+            throw "No network configuration found in '$CsvPath' for network '$HBNetworkAddress'."
+            }
+        }
+        catch
+        {
+         Write-Log -Severity Error "No network configuration found in '$CsvPath' for network '$HBNetworkAddress'."
+        Write-Log "Finished $FunctionName"
+        return
+        }
+
+            try {
+
+                #
+                # Remove existing static IPv4 addresses
+                #
+                $StaticIPs = Get-NetIPAddress `
+                    -InterfaceAlias $NewNicName `
+                    -AddressFamily IPv4 `
+                    -ErrorAction SilentlyContinue |
+                    Where-Object {
+                        $_.PrefixOrigin -eq 'Manual'
+                    }
+
+                if ($StaticIPs) {
+                    $StaticIPs | Remove-NetIPAddress -Confirm:$false
+                }
+
+                #
+                # Apply IP using existing CSV configuration
+                #
+                New-NetIPAddress `
+                    -InterfaceAlias $NewNicName `
+                    -IPAddress $HBIP `
+                    -PrefixLength $HBNetworkConfig.PrefixLength `
+                    -ErrorAction Stop
+
+                Set-DnsClient `
+                    -InterfaceAlias $NewNicName `
+                    -RegisterThisConnectionsAddress $false `
+                    -ErrorAction Stop
+
+                Write-Log "HeartBeat adapter updated to $HBIP/$($HBNetworkConfig.PrefixLength)"
+            }
+            catch {
+                Write-Log -Severity Error $_.Exception.Message
+                Write-Log "Finished $FunctionName"
+                return
+            }
+        }
+
+        Write-Log "Finished $FunctionName"
+        return
+    }
+
+    
+
+    try{
+    
+        $HBNetworkAddress = ($HBIP -split '\.')[0..2] -join '.'
+        $HBNetworkAddress += '.0'
+
+        $HBNetworkConfig = $NetworkConfig |
+            Where-Object Network -eq $HBNetworkAddress
+
+            if (-not $HBNetworkConfig) {
+            throw "No network configuration found in '$CsvPath' for network '$HBNetworkAddress'."
+            }
+        }
+        catch
+        {
+         Write-Log -Severity Error "No network configuration found in '$CsvPath' for network '$HBNetworkAddress'."
+        Write-Log "Finished $FunctionName"
+        return
+        }
+    #
+    # Find candidate adapter
+    #
+    $Adapters = Get-NetAdapter |
+        Where-Object Status -eq Up |
+        Where-Object Name -notmatch 'Team|Prod|Management|Data|HeartBeat'
+
+    if (-not $Adapters) {
+        Write-Log -Severity Error "Additional Heartbeat adapter not found"
+        Write-Log "Finished $FunctionName"
+        return
+    }
+
+    if (($Adapters | Measure-Object).Count -gt 1) {
+
+        Write-Log -Severity Error "Multiple possible heartbeat adapters found. Aborting."
+
+        $Adapters |
+            Select-Object Name, InterfaceDescription |
+            Format-Table -AutoSize
+         Write-Log "Finished $FunctionName"
+        return
+    }
+
+    $Adapter = $Adapters[0]
+
+    Write-Log "Selected adapter: $($Adapter.Name)"
+
+    #
+    # Verify adapter does not already contain HB IP
+    #
+    $ExistingIP = Get-NetIPAddress `
+        -InterfaceIndex $Adapter.ifIndex `
+        -AddressFamily IPv4 `
+        -ErrorAction SilentlyContinue |
+        Where-Object IPAddress -eq $HBIP
+
+    if ($ExistingIP) {
+                        Write-Log "Found adapter '$($Adapter.Name)' already configured with heartbeat IP $HBIP"
+
+                        if ($Adapter.Name -ne $NewNicName) {
+
+                            Write-Log "Renaming adapter '$($Adapter.Name)' to '$NewNicName'"
+
+                            Rename-NetAdapter `
+                                -Name $Adapter.Name `
+                                -NewName $NewNicName `
+                                -ErrorAction Stop
+                        }
+
+                        Write-Log "HeartBeat adapter already configured"
+                        Write-Log "Finished $FunctionName"
+                        return
+                    }
+
+    if ($PSCmdlet.ShouldProcess($Adapter.Name, "Configure Heartbeat NIC")) {
+
+        try {
+
+            #
+            # Rename adapter
+            #
+            Rename-NetAdapter `
+                -Name $Adapter.Name `
+                -NewName $NewNicName `
+                -ErrorAction Stop
+
+            #
+            # Remove existing IPv4 addresses
+            #
+            try {
+                $StaticIPs = Get-NetIPAddress `
+                    -InterfaceAlias $NewNicName `
+                    -AddressFamily IPv4 `
+                    -ErrorAction Stop |
+                Where-Object {
+                    $_.PrefixOrigin -eq 'Manual'
+                }
+            }
+            catch {
+                Write-Verbose "No IPv4 addresses found on adapter '$NewNicName'"
+                $StaticIPs = @()
+            }
+
+            if ($StaticIPs.Count -gt 0) {
+                $StaticIPs | Remove-NetIPAddress -Confirm:$false
+            }
+
+            #
+            # Apply address
+            #
+            New-NetIPAddress `
+                -InterfaceAlias $NewNicName `
+                -IPAddress $HBIP `
+                -PrefixLength $HBNetworkConfig.PrefixLength
+
+            Set-DnsClient `
+                -InterfaceAlias $NewNicName `
+                -RegisterThisConnectionsAddress $false
+
+            Write-Log "Heartbeat configured as $HBIP"
+        }
+        catch {
+            Write-Log -Severity Error $_.Exception.Message
+            Write-Log -Severity Error  "Finished $FunctionName"
             return
         }
     }
@@ -881,6 +1398,169 @@ No changes made.
     Write-Log "Finished $FunctionName"
 }
 
+function Set-XHeartbeatClusterNetwork {
+
+    <#
+    .SYNOPSIS
+    Configures the Failover Cluster heartbeat network.
+
+    .DESCRIPTION
+    Identifies the cluster network matching the HeartBeat
+    DNS subnet and updates the network name and role
+    within the cluster configuration.
+
+    .PARAMETER None
+    This function does not accept parameters.
+
+    .EXAMPLE
+    Set-XHeartbeatClusterNetwork
+
+    Renames the matching cluster network and sets the
+    cluster network role to Internal Cluster Communications.
+
+    #>
+
+    [CmdletBinding(SupportsShouldProcess)]
+    param()
+    $FunctionName = $MyInvocation.MyCommand
+    Write-Log "Starting $FunctionName"
+
+    # Verify Cluster Service exists and is running
+    $ClusterService = Get-Service -Name ClusSvc -ErrorAction SilentlyContinue
+
+    if (-not $ClusterService) {
+        Write-Log -Severity Error "Cluster Service (ClusSvc) not found on this server."
+        Write-Log "Finished $FunctionName"
+        return
+    }
+
+    if ($ClusterService.Status -ne 'Running') {
+        Write-Log -Severity Error "Cluster Service is not running. Current state: $($ClusterService.Status)"
+        Write-Log "Finished $FunctionName"
+        return
+    }
+
+    # Verify cluster connectivity
+    try {
+        $Cluster = Get-Cluster -ErrorAction Stop
+    }
+    catch {
+        Write-Log -Severity Error "Unable to communicate with the failover cluster."
+         Write-Log "Finished $FunctionName"
+        return
+    }
+
+    Write-Log "Connected to cluster: $($Cluster.Name)"
+
+    #Add wait to allow the Cluster Network to create
+    Write-Log "Waiting for Cluster Network"
+    Start-Sleep -Seconds 10
+
+    # Build expected heartbeat DNS record
+    $CS = Get-CimInstance Win32_ComputerSystem
+    $HBXDNS = "$($CS.DNSHostName)-HBX.$($CS.Domain)"
+
+    Write-Log "Resolving heartbeat DNS record: $HBXDNS"
+
+    try {
+        $HBXIP = (Resolve-DnsName $HBXDNS -ErrorAction Stop |
+            Where-Object {$_.Type -eq 'A'} |
+            Select-Object -ExpandProperty IPAddress -First 1)
+    }
+    catch {
+        Write-Log -Severity Error "Failed to resolve $HBXDNS"
+        Write-Log "Finished $FunctionName"
+        return
+    }
+
+    if (-not $HBXIP) {
+        Write-Log -Severity Error "No IPv4 address returned from DNS."
+        Write-Log "Finished $FunctionName"
+        return
+    }
+
+    Write-Log "X-Heartbeat IP: $HBXIP"
+
+    # Build subnet prefix
+    $HBXPrefix = ($HBXIP -split '\.')[0..2] -join '.'
+
+    Write-Log "Expected subnet prefix: $HBXPrefix"
+
+    # Find matching cluster networks
+    $Matches = Get-ClusterNetwork | Where-Object {
+        $_.Address -like "$HBXPrefix*"
+    }
+
+    if ($Matches.Count -eq 0) {
+        Write-Log -Severity Error "No cluster network found matching subnet prefix $HBXPrefix"
+        Write-Log "Finished $FunctionName"
+        return
+    }
+
+    if ($Matches.Count -gt 1) {
+        Write-Log -Severity Error "Multiple cluster networks match subnet prefix $HBXPrefix. Aborting."
+
+        $Matches |
+            Select-Object Name, Address, Role |
+            Format-Table -AutoSize
+
+            Write-Log "Finished $FunctionName"
+
+        return
+    }
+
+    $HBXNet = $Matches[0]
+
+    # Additional subnet validation
+    $NetworkPrefix = ($HBXNet.Address -split '\.')[0..2] -join '.'
+
+    if ($NetworkPrefix -ne $HBXPrefix) {
+        Write-Log -Severity Error @"
+Subnet validation failed.
+
+DNS subnet     : $HBXPrefix
+Cluster subnet : $NetworkPrefix
+
+No changes made.
+"@
+        Write-Log "Finished $FunctionName"
+        return
+    }
+
+    # Prevent renaming an already configured network
+    if ($HBXNet.Name -notmatch '^Cluster Network') {
+    #if ($HBXNet.Name -eq "Heartbeat-$HBXPrefix") {
+
+        Write-Log -Severity Error "Matched network is already named:$($HBXNet.Name):Aborting to prevent accidental modification."
+        Write-Log "Finished $FunctionName"
+
+        return
+    }
+
+    
+    Write-Log "Validation Summary"
+    Write-Log "Cluster       : $($Cluster.Name)"
+    Write-Log "DNS Record    : $HBXDNS"
+    Write-Log "X-Heartbeat IP  : $HBXIP"
+    Write-Log "Network Name  : $($HBXNet.Name)"
+    Write-Log "Network Addr  : $($HBXNet.Address)"
+    Write-Log "Current Role  : $($HBXNet.Role)"
+    Write-Log "New Name      : Heartbeat-$HBXPrefix"
+    Write-Log "New Role      : 1"
+    
+
+    if ($PSCmdlet.ShouldProcess($HBXNet.Name, "Rename network and set Role=1")) {
+
+        $HBXNet.Name = "Heartbeat-$HBXPrefix"
+        $HBXNet.Role = 1
+
+       
+        Write-Log "Successfully updated cluster network."
+        Write-Log "Name : $($HBXNet.Name)"
+    }
+    Write-Log "Finished $FunctionName"
+}
+
 function Add-HeartBeatRoute {
 
     <#
@@ -896,7 +1576,7 @@ function Add-HeartBeatRoute {
     This function does not accept parameters.
 
     .EXAMPLE
-    AddHeartBeatRoute
+    Add-HeartBeatRoute
 
     Creates a route to the remote heartbeat network.
 
@@ -1046,6 +1726,285 @@ function Add-HeartBeatRoute {
     Write-Log "Finished $FunctionName"
 }
 
+function Add-HeartBeatRouteCSV {
+
+    <#
+    .SYNOPSIS
+    Creates a static route between cluster heartbeat networks.
+
+    .DESCRIPTION
+    Uses cluster node information and DNS records to
+    calculate the required route and creates a persistent
+    heartbeat route on the HeartBeat adapter.
+
+    .PARAMETER None
+    This function does not accept parameters.
+
+    .EXAMPLE
+    Add-HeartBeatRoute
+
+    Creates a route to the remote heartbeat network.
+
+    #>
+
+    [CmdletBinding(SupportsShouldProcess)]
+    param()
+
+    $FunctionName = $MyInvocation.MyCommand
+    Write-Log "Starting $FunctionName"
+
+    try {
+        $CsvPath = "C:\WINDOWS\Build\Config\WSFCHeartBeatCSV\HeartBeatNetworks.csv"
+        $RouteNetworks = Import-Csv $CsvPath -ErrorAction Stop
+        }
+
+    catch {
+        Write-Log -Severity Error "Failed to load CSV file '$CsvPath'"
+        Write-Log "Finished $FunctionName"
+        return
+        }
+
+    $CsvPath = "C:\WINDOWS\Build\Config\WSFCHeartBeatCSV\HeartBeatNetworks.csv"
+    $RouteNetworks = Import-Csv $CsvPath
+
+    try {
+
+        #
+        # Validate cluster membership
+        #
+        try {
+            $null = Get-Cluster -ErrorAction Stop
+        }
+        catch {
+            Write-Log -Severity Error "This server is not a cluster node."
+            Write-Log "Finished $FunctionName"
+            return
+        }
+
+        #
+        # Validate heartbeat adapter exists
+        #
+        $NewNicName = "HeartBeat"
+
+        $Adapter = Get-NetAdapter `
+            -Name $NewNicName `
+            -ErrorAction SilentlyContinue
+
+        if (-not $Adapter) {
+            Write-Log -Severity Error "Adapter '$NewNicName' not found."
+            Write-Log "Finished $FunctionName"
+            return
+        }
+
+        #
+        # Determine local and remote nodes
+        #
+        $SiteA = 'N01','N02'
+        $SiteB = 'N03','N04'
+
+        $LocalNode = $env:COMPUTERNAME
+
+        $NodeSuffix = $LocalNode.Substring($LocalNode.Length - 3)
+
+        if ($NodeSuffix -in $SiteA)
+        {
+            $SameSiteNodes = (Get-ClusterNode).Name | Where-Object {
+                $_ -match 'N01|N02' -and $_ -ne $LocalNode
+            }
+
+            $RemoteSiteNodes = (Get-ClusterNode).Name | Where-Object {
+                $_ -match 'N03|N04'
+            }
+        }
+        else
+        {
+            $SameSiteNodes = (Get-ClusterNode).Name | Where-Object {
+                $_ -match 'N03|N04' -and $_ -ne $LocalNode
+            }
+
+            $RemoteSiteNodes = (Get-ClusterNode).Name | Where-Object {
+                $_ -match 'N01|N02'
+            }
+        }
+
+        $RemoteNode = $RemoteSiteNodes | Select-Object -First 1
+
+        if (-not $RemoteNode) {
+               try {
+                $RemoteNode = (Get-ClusterNode |
+                Where-Object Name -ne $LocalNode).Name        
+
+            }
+            catch{
+                Write-Log -Severity Error "Unable to identify remote cluster node."
+                Write-Log "Finished $FunctionName"
+                return
+                }
+        }
+
+        #
+        # Resolve heartbeat DNS records
+        #
+        try {
+            $RemoteHBIP = (Resolve-DnsName "$RemoteNode-HB" -ErrorAction Stop).IPAddress
+            $LocalHBIP  = (Resolve-DnsName "$LocalNode-HB" -ErrorAction Stop).IPAddress
+        }
+        catch {
+            Write-Log -Severity Error "Failed to resolve heartbeat DNS records."
+            Write-Log "Finished $FunctionName"
+            return
+        }
+
+        # Build route information from CSV
+        #
+        $RouteConfig = $null
+
+        $RemoteIPObj = [System.Net.IPAddress]::Parse($RemoteHBIP)
+
+        #
+        # Build route information from CSV
+        #
+        $RemoteRouteConfig = $null
+        $LocalRouteConfig  = $null
+
+        foreach ($Route in $RouteNetworks)
+        {
+            $MaskBytes = ([System.Net.IPAddress]::Parse($Route.SubnetMask)).GetAddressBytes()
+
+            #
+            # Remote HB lookup
+            #
+            $RemoteIPBytes = ([System.Net.IPAddress]::Parse($RemoteHBIP)).GetAddressBytes()
+
+            $RemoteNetworkBytes = for ($i = 0; $i -lt 4; $i++)
+            {
+                $RemoteIPBytes[$i] -band $MaskBytes[$i]
+            }
+
+            $RemoteNetwork = ([System.Net.IPAddress]::new($RemoteNetworkBytes)).ToString()
+
+            if ($RemoteNetwork -eq $Route.Network)
+            {
+                $RemoteRouteConfig = $Route
+            }
+
+            #
+            # Local HB lookup
+            #
+            $LocalIPBytes = ([System.Net.IPAddress]::Parse($LocalHBIP)).GetAddressBytes()
+
+            $LocalNetworkBytes = for ($i = 0; $i -lt 4; $i++)
+            {
+                $LocalIPBytes[$i] -band $MaskBytes[$i]
+            }
+
+            $LocalNetwork = ([System.Net.IPAddress]::new($LocalNetworkBytes)).ToString()
+
+            if ($LocalNetwork -eq $Route.Network)
+            {
+                $LocalRouteConfig = $Route
+            }
+        }
+
+        if (-not $RemoteRouteConfig)
+        {
+            Write-Log -Severity Error "No matching remote network found for $RemoteHBIP"
+            Write-Log "Finished $FunctionName"
+            return
+        }
+
+        if (-not $LocalRouteConfig)
+        {
+            Write-Log -Severity Error "No matching local network found for $LocalHBIP"
+            Write-Log "Finished $FunctionName"
+            return
+        }
+        
+        #
+        # No route required when both heartbeat IPs belong to the same network
+        #
+        if ($LocalRouteConfig.Network -eq $RemoteRouteConfig.Network)
+        {
+            Write-Log "Local heartbeat network  : $($LocalRouteConfig.Network)"
+            Write-Log "Remote heartbeat network : $($RemoteRouteConfig.Network)"
+            Write-Log "Local and remote cluster nodes are on the same heartbeat network."
+            Write-Log "Static route not required."
+
+            Write-Log "Finished $FunctionName"
+            return
+        }
+
+        $RouteConfig = $RemoteRouteConfig
+        $LocalGatewayIP = $LocalRouteConfig.Gateway
+
+        Write-Log "Matched CSV Network : $($RouteConfig.Network)"
+        Write-Log "Matched CSV Gateway : $($RouteConfig.Gateway)"
+        Write-Log "Matched CSV Mask    : $($RouteConfig.SubnetMask)"
+
+        $PrefixLength = switch ($RouteConfig.SubnetMask)
+        {
+            '255.255.254.0'   { 23 }
+            '255.255.255.0'   { 24 }
+            '255.255.255.128' { 25 }
+            '255.255.255.192' { 26 }
+            '255.255.255.224' { 27 }
+            '255.255.255.240' { 28 }
+            '255.255.255.248' { 29 }
+            '255.255.255.252' { 30 }
+            default { throw "Unsupported subnet mask $($RouteConfig.SubnetMask)" }
+        }
+
+        $DestPrefix = "$($RouteConfig.Network)/$PrefixLength"
+
+        Write-Log "Remote Heartbeat IP : $RemoteHBIP"
+        Write-Log "Local Heartbeat IP  : $LocalHBIP"
+        Write-Log "Destination Prefix  : $DestPrefix"
+        Write-Log "Next Hop            : $LocalGatewayIP"
+
+        #
+        # Check for existing route
+        #
+        $ExistingRoute = Get-NetRoute `
+            -DestinationPrefix $DestPrefix `
+            -ErrorAction SilentlyContinue |
+            Where-Object {
+                $_.NextHop -eq $LocalGatewayIP
+            }
+
+        if ($ExistingRoute) {
+            Write-Log "Route already exists."
+            Write-Log "Finished $FunctionName"
+            return
+        }
+
+        #
+        # Create route
+        #
+        if ($PSCmdlet.ShouldProcess($NewNicName, "Add heartbeat route")) {
+
+            New-NetRoute `
+                -DestinationPrefix $DestPrefix `
+                -NextHop $LocalGatewayIP `
+                -InterfaceAlias $NewNicName `
+                -ErrorAction Stop
+
+            Write-Log "Route added successfully."
+        }
+
+        Write-Log "Finished $FunctionName"
+    }
+    catch {
+        Write-Log -Severity Error "Function failed"
+        Write-Log -Severity Error "Exception : $($_.Exception.Message)"
+        Write-Log -Severity Error "Line      : $($_.InvocationInfo.ScriptLineNumber)"
+        Write-Log -Severity Error "Statement : $($_.InvocationInfo.Line.Trim())"
+        Write-Log -Severity Error "Finished $FunctionName"
+        return
+    }
+
+    Write-Log "Finished $FunctionName"
+}
+
 function Write-Log {
 
     <#
@@ -1101,134 +2060,6 @@ function Write-Log {
     Add-Content -Path $LogFile -Value $LogEntry
 }
 
-function Test-HeartBeatDNS {
-
-    <#
-    .SYNOPSIS
-    Validates HeartBeat DNS records and IP connectivity.
-
-    .DESCRIPTION
-    Resolves the server, heartbeat and heartbeat-x DNS
-    records and performs ICMP connectivity tests against
-    each resolved IP address.
-
-    .PARAMETER PingCount
-    Number of ICMP echo requests to send.
-
-    .EXAMPLE
-    Test-HeartBeatDNS
-
-    Performs DNS and ping validation using four ping attempts.
-
-    .EXAMPLE
-    Test-HeartBeatDNS -PingCount 10
-
-    Performs DNS and ping validation using ten ping attempts.
-
-    #>
-
-    [CmdletBinding()]
-    param(
-        [int]$PingCount = 2
-    )
-
-    $FunctionName = $MyInvocation.MyCommand.Name
-
-    Write-Log "Starting $FunctionName"
-
-    try {
-
-        $CS = Get-CimInstance Win32_ComputerSystem
-
-        $Domain = $CS.Domain
-        $DNSNic = Get-CimInstance Win32_NetworkAdapterConfiguration | Where { $_.DNSServerSearchOrder -ne $null }
-        $DNSServer = $DNSNic.DNSServerSearchOrder[0]
-
-        $Records = @(
-            $CS.DNSHostName
-            "$($CS.DNSHostName)-HB"
-            "$($CS.DNSHostName)-HBX"
-        )
-
-        $Failures = 0
-
-        foreach ($Record in $Records) {
-
-        # Append the domain unless the hostname is already an FQDN
-            $FQDN = if ($Record -match '\.') {
-                $Record
-            }
-            else {
-                "$Record.$Domain"
-            }
-            
-            Write-Log "Testing $Record"
-
-            try {
-
-                $IP = Resolve-DnsName `
-                    -Name $FQDN `
-                    -Type A `
-                    -DnsOnly `
-                    -Server $DNSServer `
-                    -ErrorAction Stop |
-                    Select-Object -First 1 -ExpandProperty IPAddress
-
-                if (-not $IP) {
-                    throw "No IPv4 A record returned for $FQDN"
-                }
-
-                Write-Log "Resolved to $IP"
-
-                if (Test-Connection `
-                        -ComputerName $IP `
-                        -Count $PingCount `
-                        -Quiet) {
-
-                    Write-Log "PASS - Ping successful for $IP"
-                }
-                else {
-
-                    Write-Log -Severity Error "FAIL - Ping failed for $IP"
-                    $Failures++
-                }
-            }
-            catch {
-
-                Write-Log -Severity Error "FAIL - DNS resolution failed"
-                Write-Log "Exception : $($_.Exception.Message)"
-
-                $Failures++
-            }
-        }
-        
-        if ($Failures -eq 0) {
-
-            Write-Log "All DNS and ping tests passed."
-            Write-Log "Finished $FunctionName"
-            return
-        }
-        else {
-
-            Write-Log -Severity Error "$Failures validation test(s) failed."
-            Write-Log "Finished $FunctionName"
-            return
-        }
-
-    }
-    catch {
-
-        Write-Log "Function failed"
-        Write-Log "Exception : $($_.Exception.Message)"
-        Write-Log "Line      : $($_.InvocationInfo.ScriptLineNumber)"
-        Write-Log "Statement : $($_.InvocationInfo.Line.Trim())"
-
-        Write-Log "Finished $FunctionName"
-        return
-    }
-    Write-Log "Finished $FunctionName"
-}
-
 function Disable-OldHeartBeatNIC {
 
     <#
@@ -1249,7 +2080,7 @@ function Disable-OldHeartBeatNIC {
     This function does not accept parameters.
 
     .EXAMPLE
-    DisableOldHeartBeatNIC
+    Disable-OldHeartBeatNIC
 
     Validates the new heartbeat network and disables the legacy
     HeartBeat-X adapter.
@@ -1467,7 +2298,7 @@ function Enable-OldHeartBeatNIC {
     This function does not accept parameters.
 
     .EXAMPLE
-    EnableOldHeartBeatNIC
+    Enable-OldHeartBeatNIC
 
     Enables the legacy heartbeat adapter.
 
@@ -1546,169 +2377,6 @@ function Enable-OldHeartBeatNIC {
      Write-Log "Finished $FunctionName"
 }
 
-function Set-XHeartbeatClusterNetwork {
-
-    <#
-    .SYNOPSIS
-    Configures the Failover Cluster heartbeat network.
-
-    .DESCRIPTION
-    Identifies the cluster network matching the HeartBeat
-    DNS subnet and updates the network name and role
-    within the cluster configuration.
-
-    .PARAMETER None
-    This function does not accept parameters.
-
-    .EXAMPLE
-    Set-HeartbeatClusterNetwork
-
-    Renames the matching cluster network and sets the
-    cluster network role to Internal Cluster Communications.
-
-    #>
-
-    [CmdletBinding(SupportsShouldProcess)]
-    param()
-    $FunctionName = $MyInvocation.MyCommand
-    Write-Log "Starting $FunctionName"
-
-    # Verify Cluster Service exists and is running
-    $ClusterService = Get-Service -Name ClusSvc -ErrorAction SilentlyContinue
-
-    if (-not $ClusterService) {
-        Write-Log -Severity Error "Cluster Service (ClusSvc) not found on this server."
-        Write-Log "Finished $FunctionName"
-        return
-    }
-
-    if ($ClusterService.Status -ne 'Running') {
-        Write-Log -Severity Error "Cluster Service is not running. Current state: $($ClusterService.Status)"
-        Write-Log "Finished $FunctionName"
-        return
-    }
-
-    # Verify cluster connectivity
-    try {
-        $Cluster = Get-Cluster -ErrorAction Stop
-    }
-    catch {
-        Write-Log -Severity Error "Unable to communicate with the failover cluster."
-         Write-Log "Finished $FunctionName"
-        return
-    }
-
-    Write-Log "Connected to cluster: $($Cluster.Name)"
-
-    #Add wait to allow the Cluster Network to create
-    Write-Log "Waiting for Cluster Network"
-    Start-Sleep -Seconds 10
-
-    # Build expected heartbeat DNS record
-    $CS = Get-CimInstance Win32_ComputerSystem
-    $HBXDNS = "$($CS.DNSHostName)-HBX.$($CS.Domain)"
-
-    Write-Log "Resolving heartbeat DNS record: $HBXDNS"
-
-    try {
-        $HBXIP = (Resolve-DnsName $HBXDNS -ErrorAction Stop |
-            Where-Object {$_.Type -eq 'A'} |
-            Select-Object -ExpandProperty IPAddress -First 1)
-    }
-    catch {
-        Write-Log -Severity Error "Failed to resolve $HBXDNS"
-        Write-Log "Finished $FunctionName"
-        return
-    }
-
-    if (-not $HBXIP) {
-        Write-Log -Severity Error "No IPv4 address returned from DNS."
-        Write-Log "Finished $FunctionName"
-        return
-    }
-
-    Write-Log "X-Heartbeat IP: $HBXIP"
-
-    # Build subnet prefix
-    $HBXPrefix = ($HBXIP -split '\.')[0..2] -join '.'
-
-    Write-Log "Expected subnet prefix: $HBXPrefix"
-
-    # Find matching cluster networks
-    $Matches = Get-ClusterNetwork | Where-Object {
-        $_.Address -like "$HBXPrefix*"
-    }
-
-    if ($Matches.Count -eq 0) {
-        Write-Log -Severity Error "No cluster network found matching subnet prefix $HBXPrefix"
-        Write-Log "Finished $FunctionName"
-        return
-    }
-
-    if ($Matches.Count -gt 1) {
-        Write-Log -Severity Error "Multiple cluster networks match subnet prefix $HBXPrefix. Aborting."
-
-        $Matches |
-            Select-Object Name, Address, Role |
-            Format-Table -AutoSize
-
-            Write-Log "Finished $FunctionName"
-
-        return
-    }
-
-    $HBXNet = $Matches[0]
-
-    # Additional subnet validation
-    $NetworkPrefix = ($HBXNet.Address -split '\.')[0..2] -join '.'
-
-    if ($NetworkPrefix -ne $HBXPrefix) {
-        Write-Log -Severity Error @"
-Subnet validation failed.
-
-DNS subnet     : $HBXPrefix
-Cluster subnet : $NetworkPrefix
-
-No changes made.
-"@
-        Write-Log "Finished $FunctionName"
-        return
-    }
-
-    # Prevent renaming an already configured network
-    if ($HBXNet.Name -notmatch '^Cluster Network') {
-    #if ($HBXNet.Name -eq "Heartbeat-$HBXPrefix") {
-
-        Write-Log -Severity Error "Matched network is already named:$($HBXNet.Name):Aborting to prevent accidental modification."
-        Write-Log "Finished $FunctionName"
-
-        return
-    }
-
-    
-    Write-Log "Validation Summary"
-    Write-Log "Cluster       : $($Cluster.Name)"
-    Write-Log "DNS Record    : $HBXDNS"
-    Write-Log "X-Heartbeat IP  : $HBXIP"
-    Write-Log "Network Name  : $($HBXNet.Name)"
-    Write-Log "Network Addr  : $($HBXNet.Address)"
-    Write-Log "Current Role  : $($HBXNet.Role)"
-    Write-Log "New Name      : Heartbeat-$HBXPrefix"
-    Write-Log "New Role      : 1"
-    
-
-    if ($PSCmdlet.ShouldProcess($HBXNet.Name, "Rename network and set Role=1")) {
-
-        $HBXNet.Name = "Heartbeat-$HBXPrefix"
-        $HBXNet.Role = 1
-
-       
-        Write-Log "Successfully updated cluster network."
-        Write-Log "Name : $($HBXNet.Name)"
-    }
-    Write-Log "Finished $FunctionName"
-}
-
 function Restore-XHeartBeatNICName {
 
  <#
@@ -1722,7 +2390,7 @@ Locates the legacy X-heartBeat adapter, renames it to HeartBeat.
 This function does not accept parameters.
 
 .EXAMPLE
-Restore-HeartBeatNIC   
+ Restore-XHeartBeatNICName   
 
 #>
     [CmdletBinding()]
@@ -1790,7 +2458,7 @@ function Restore-XHeartbeatClusterNetwork {
     This function does not accept parameters.
 
     .EXAMPLE
-    Restore-HeartbeatClusterNetwork
+    Restore-XHeartbeatClusterNetwork
 
     Renames the matching cluster network and sets the
     cluster network role to Internal Cluster Communications.
@@ -2497,799 +3165,131 @@ function Remove-HeartBeatRouteCSV {
     Write-Log "Finished $FunctionName"
 }
 
-function Set-HeartBeatNICCSV {
+function Test-HeartBeatDNS {
 
     <#
     .SYNOPSIS
-    Configures the HeartBeat network adapter using a CSV file for network information.
+    Validates HeartBeat DNS records and IP connectivity.
 
     .DESCRIPTION
-    Locates an unassigned adapter, renames it to HeartBeat,
-    configures the IP address from DNS and disables DNS
-    registration on the adapter.
+    Resolves the server, heartbeat and heartbeat-x DNS
+    records and performs ICMP connectivity tests against
+    each resolved IP address.
 
-    .PARAMETER None
-    This function does not accept parameters.
+    .PARAMETER PingCount
+    Number of ICMP echo requests to send.
 
     .EXAMPLE
-    SetHeartBeatNIC
+    Test-HeartBeatDNS
 
-    Configures the heartbeat network adapter using the
-    DNS record COMPUTERNAME-HB.
+    Performs DNS and ping validation using four ping attempts.
+
+    .EXAMPLE
+    Test-HeartBeatDNS -PingCount 10
+
+    Performs DNS and ping validation using ten ping attempts.
 
     #>
 
-    [CmdletBinding(SupportsShouldProcess)]
-    param()
+    [CmdletBinding()]
+    param(
+        [int]$PingCount = 2
+    )
 
-    
+    $FunctionName = $MyInvocation.MyCommand.Name
 
-    $FunctionName = $MyInvocation.MyCommand
     Write-Log "Starting $FunctionName"
 
-    $NewNicName = "HeartBeat"
-
-    #
-    # Validate target adapter name is not already in use
-    #
-    $ExistingAdapter = Get-NetAdapter -Name $NewNicName -ErrorAction SilentlyContinue
-
-    if ($ExistingAdapter) {
-        Write-Log -Severity Error "Adapter '$NewNicName' already exists."
-        Write-Log "Finished $FunctionName"
-        return
-    }
-
-    #
-    # Heartbeat DNS record
-    #
-    $HBName = "$($env:COMPUTERNAME)-HB"
-
     try {
-        $HBIP = (Resolve-DnsName $HBName -Type A -ErrorAction Stop).IPAddress
-       
-        }
-    catch {
-        Write-Log -Severity Error "Failed to resolve DNS name: $HBName"
-        Write-Log "Finished $FunctionName"
-        return
-    }
-       
 
-    Write-Log "Heartbeat DNS IP: $HBIP"
+        $CS = Get-CimInstance Win32_ComputerSystem
 
-    try{
+        $Domain = $CS.Domain
+        $DNSNic = Get-CimInstance Win32_NetworkAdapterConfiguration | Where { $_.DNSServerSearchOrder -ne $null }
+        $DNSServer = $DNSNic.DNSServerSearchOrder[0]
 
-     $CsvPath = "C:\Windows\Build\Config\WSFCHeartBeatCSV\HeartBeatNetworks.csv"
-        $NetworkConfig = Import-Csv $CsvPath
+        $Records = @(
+            $CS.DNSHostName
+            "$($CS.DNSHostName)-HB"
+            "$($CS.DNSHostName)-HBX"
+        )
 
-        $HBNetworkAddress = ($HBIP -split '\.')[0..2] -join '.'
-        $HBNetworkAddress += '.0'
+        $Failures = 0
 
-        $HBNetworkConfig = $NetworkConfig |
-            Where-Object Network -eq $HBNetworkAddress
+        foreach ($Record in $Records) {
 
-            if (-not $HBNetworkConfig) {
-            throw "No network configuration found in '$CsvPath' for network '$HBNetworkAddress'."
+        # Append the domain unless the hostname is already an FQDN
+            $FQDN = if ($Record -match '\.') {
+                $Record
             }
-        }
-        catch
-        {
-         Write-Log -Severity Error "No network configuration found in '$CsvPath' for network '$HBNetworkAddress'."
-        Write-Log "Finished $FunctionName"
-        return
-        }
-    #
-    # Find candidate adapter
-    #
-    $Adapters = Get-NetAdapter |
-        Where-Object Status -eq Up |
-        Where-Object Name -notmatch 'Team|Prod|Management|Data|HeartBeat'
+            else {
+                "$Record.$Domain"
+            }
+            
+            Write-Log "Testing $Record"
 
-    if (-not $Adapters) {
-        Write-Log -Severity Error "Additional Heartbeat adapter not found"
-        Write-Log "Finished $FunctionName"
-        return
-    }
-
-    if (($Adapters | Measure-Object).Count -gt 1) {
-
-        Write-Log -Severity Error "Multiple possible heartbeat adapters found. Aborting."
-
-        $Adapters |
-            Select-Object Name, InterfaceDescription |
-            Format-Table -AutoSize
-         Write-Log "Finished $FunctionName"
-        return
-    }
-
-    $Adapter = $Adapters[0]
-
-    Write-Log "Selected adapter: $($Adapter.Name)"
-
-    #
-    # Verify adapter does not already contain HB IP
-    #
-    $ExistingIP = Get-NetIPAddress `
-        -InterfaceIndex $Adapter.ifIndex `
-        -AddressFamily IPv4 `
-        -ErrorAction SilentlyContinue |
-        Where-Object IPAddress -eq $HBIP
-
-    if ($ExistingIP) {
-        Write-Log -Severity Error "Adapter already configured with heartbeat IP $HBIP"
-        Write-Log "Finished $FunctionName"
-       return
-    }
-
-    if ($PSCmdlet.ShouldProcess($Adapter.Name, "Configure Heartbeat NIC")) {
-
-        try {
-
-            #
-            # Rename adapter
-            #
-            Rename-NetAdapter `
-                -Name $Adapter.Name `
-                -NewName $NewNicName `
-                -ErrorAction Stop
-
-            #
-            # Remove existing IPv4 addresses
-            #
             try {
-                $StaticIPs = Get-NetIPAddress `
-                    -InterfaceAlias $NewNicName `
-                    -AddressFamily IPv4 `
+
+                $IP = Resolve-DnsName `
+                    -Name $FQDN `
+                    -Type A `
+                    -DnsOnly `
+                    -Server $DNSServer `
                     -ErrorAction Stop |
-                Where-Object {
-                    $_.PrefixOrigin -eq 'Manual'
+                    Select-Object -First 1 -ExpandProperty IPAddress
+
+                if (-not $IP) {
+                    throw "No IPv4 A record returned for $FQDN"
+                }
+
+                Write-Log "Resolved to $IP"
+
+                if (Test-Connection `
+                        -ComputerName $IP `
+                        -Count $PingCount `
+                        -Quiet) {
+
+                    Write-Log "PASS - Ping successful for $IP"
+                }
+                else {
+
+                    Write-Log -Severity Error "FAIL - Ping failed for $IP"
+                    $Failures++
                 }
             }
             catch {
-                Write-Verbose "No IPv4 addresses found on adapter '$NewNicName'"
-                $StaticIPs = @()
+
+                Write-Log -Severity Error "FAIL - DNS resolution failed"
+                Write-Log "Exception : $($_.Exception.Message)"
+
+                $Failures++
             }
-
-            if ($StaticIPs.Count -gt 0) {
-                $StaticIPs | Remove-NetIPAddress -Confirm:$false
-            }
-
-            #
-            # Apply address
-            #
-            New-NetIPAddress `
-                -InterfaceAlias $NewNicName `
-                -IPAddress $HBIP `
-                -PrefixLength $HBNetworkConfig.PrefixLength
-
-            Set-DnsClient `
-                -InterfaceAlias $NewNicName `
-                -RegisterThisConnectionsAddress $false
-
-            Write-Log "Heartbeat configured as $HBIP"
-        }
-        catch {
-            Write-Log -Severity Error $_.Exception.Message
-             Write-Log -ErrorVariable Error  "Finished $FunctionName"
-            return
-        }
-    }
-
-    Write-Log "Finished $FunctionName"
-}
-
-function Set-HeartBeatNICfromDNS {
-
-    <#
-    .SYNOPSIS
-    Configures or updates the HeartBeat network adapter using DNS and CSV-based network settings.
-
-    .DESCRIPTION
-    The Set-HeartBeatNICfromDNS function configures the Windows Failover Cluster
-    HeartBeat network adapter using the DNS record COMPUTERNAME-HB and network
-    settings defined in a CSV configuration file.
-
-    If a HeartBeat adapter already exists, the function validates that the adapter's
-    IPv4 address matches the IP address returned by the COMPUTERNAME-HB DNS record.
-    If the address differs, the existing HeartBeat adapter is automatically updated
-    with the correct IP address and prefix length from the CSV configuration.
-
-    If a HeartBeat adapter does not exist, the function locates a suitable
-    unassigned network adapter, renames it to HeartBeat, assigns the IP address
-    defined in DNS, applies the corresponding prefix length from the CSV
-    configuration, and disables DNS registration for the adapter.
-
-    If an adapter already exists with the expected HeartBeat IP address but has
-    been renamed, the function automatically renames the adapter back to HeartBeat.
-
-    This function is designed to be safely re-run and can be used to maintain the
-    desired HeartBeat network configuration after DNS updates, network migrations,
-    or adapter configuration drift.
-
-    .PARAMETER None
-    This function does not accept parameters.
-
-    .EXAMPLE
-    Set-HeartBeatNICfromDNS
-
-    Configures a new HeartBeat adapter using the IP address returned by the
-    COMPUTERNAME-HB DNS record and the matching network configuration from
-    HeartBeatNetworks.csv.
-
-    .EXAMPLE
-    Set-HeartBeatNICfromDNS
-
-    Validates an existing HeartBeat adapter against the COMPUTERNNAME-HB DNS record.
-    If the configured IP address differs from the DNS record, the adapter is
-    automatically reconfigured using the matching network settings from the CSV file.
-
-    .EXAMPLE
-    Set-HeartBeatNICfromDNS
-
-    Detects an adapter that is already configured with the HeartBeat IP address but
-    is not named HeartBeat, and automatically renames it to HeartBeat.
-
-    .NOTES
-    Requirements:
-    - A DNS A record named COMPUTERNAME-HB must exist.
-    - A valid HeartBeatNetworks.csv file must be present.
-    - The CSV file must contain a matching network entry for the DNS IP address.
-    - The function must be run with administrative privileges.
-    - Supports repeated execution and is suitable for automation through Ansible
-      playbooks and Windows Failover Cluster build processes.
-
-    #>
-
-    [CmdletBinding(SupportsShouldProcess)]
-    param()    
-
-    $FunctionName = $MyInvocation.MyCommand
-    Write-Log "Starting $FunctionName"
-
-    $NewNicName = "HeartBeat"
-    $CsvPath = "C:\Windows\Build\Config\WSFCHeartBeatCSV\HeartBeatNetworks.csv"
-
-    try {
-        $NetworkConfig = Import-Csv $CsvPath -ErrorAction Stop
-        }
-
-    catch {
-        Write-Log -Severity Error "Failed to load CSV file '$CsvPath'"
-        Write-Log "Finished $FunctionName"
-        return
-        }
-
-    #
-    # Heartbeat DNS record
-    #
-
-    $HBName = "$($env:COMPUTERNAME)-HB"
-
-    try {
-        $HBIP = (Resolve-DnsName $HBName -Type A -ErrorAction Stop).IPAddress
-       
-        }
-    catch {
-        Write-Log -Severity Error "Failed to resolve DNS name: $HBName"
-        Write-Log "Finished $FunctionName"
-        return
-    }       
-
-    Write-Log "Heartbeat DNS IP: $HBIP"
-
-    #
-    # Validate target adapter name is not already in use
-    #
-
-    $ExistingAdapter = Get-NetAdapter -Name $NewNicName -ErrorAction SilentlyContinue     
-
-    if ($ExistingAdapter) {
-
-        Write-Log "Existing HeartBeat adapter found"
-
-        try {
-            $CurrentHBIP = Get-NetIPAddress `
-                -InterfaceAlias $NewNicName `
-                -AddressFamily IPv4 `
-                -ErrorAction Stop |
-                Where-Object {
-                    $_.IPAddress -notmatch '^169\.254\.'
-                } |
-                Select-Object -ExpandProperty IPAddress -First 1
-        }
-        catch {
-            $CurrentHBIP = $null
-        }
-
-        Write-Log "Current HeartBeat IP: $CurrentHBIP"
-        Write-Log "Expected HeartBeat IP: $HBIP"
-
-        #
-        # Already correct
-        #
-        if ($CurrentHBIP -eq $HBIP) {
-
-            Write-Log "HeartBeat adapter already correctly configured"
-            Write-Log "Finished $FunctionName"
-            return
-        }
-
-        Write-Log -Severity Warning "HeartBeat adapter IP mismatch. Current: $CurrentHBIP Expected: $HBIP"
-
-        if ($PSCmdlet.ShouldProcess($NewNicName, "Update HeartBeat NIC")) {
-
-        try{
-
-        $HBNetworkAddress = ($HBIP -split '\.')[0..2] -join '.'
-        $HBNetworkAddress += '.0'
-
-        $HBNetworkConfig = $NetworkConfig |
-            Where-Object Network -eq $HBNetworkAddress
-
-            if (-not $HBNetworkConfig) {
-            throw "No network configuration found in '$CsvPath' for network '$HBNetworkAddress'."
-            }
-        }
-        catch
-        {
-         Write-Log -Severity Error "No network configuration found in '$CsvPath' for network '$HBNetworkAddress'."
-        Write-Log "Finished $FunctionName"
-        return
-        }
-
-            try {
-
-                #
-                # Remove existing static IPv4 addresses
-                #
-                $StaticIPs = Get-NetIPAddress `
-                    -InterfaceAlias $NewNicName `
-                    -AddressFamily IPv4 `
-                    -ErrorAction SilentlyContinue |
-                    Where-Object {
-                        $_.PrefixOrigin -eq 'Manual'
-                    }
-
-                if ($StaticIPs) {
-                    $StaticIPs | Remove-NetIPAddress -Confirm:$false
-                }
-
-                #
-                # Apply IP using existing CSV configuration
-                #
-                New-NetIPAddress `
-                    -InterfaceAlias $NewNicName `
-                    -IPAddress $HBIP `
-                    -PrefixLength $HBNetworkConfig.PrefixLength `
-                    -ErrorAction Stop
-
-                Set-DnsClient `
-                    -InterfaceAlias $NewNicName `
-                    -RegisterThisConnectionsAddress $false `
-                    -ErrorAction Stop
-
-                Write-Log "HeartBeat adapter updated to $HBIP/$($HBNetworkConfig.PrefixLength)"
-            }
-            catch {
-                Write-Log -Severity Error $_.Exception.Message
-                Write-Log "Finished $FunctionName"
-                return
-            }
-        }
-
-        Write-Log "Finished $FunctionName"
-        return
-    }
-
-    
-
-    try{
-    
-        $HBNetworkAddress = ($HBIP -split '\.')[0..2] -join '.'
-        $HBNetworkAddress += '.0'
-
-        $HBNetworkConfig = $NetworkConfig |
-            Where-Object Network -eq $HBNetworkAddress
-
-            if (-not $HBNetworkConfig) {
-            throw "No network configuration found in '$CsvPath' for network '$HBNetworkAddress'."
-            }
-        }
-        catch
-        {
-         Write-Log -Severity Error "No network configuration found in '$CsvPath' for network '$HBNetworkAddress'."
-        Write-Log "Finished $FunctionName"
-        return
-        }
-    #
-    # Find candidate adapter
-    #
-    $Adapters = Get-NetAdapter |
-        Where-Object Status -eq Up |
-        Where-Object Name -notmatch 'Team|Prod|Management|Data|HeartBeat'
-
-    if (-not $Adapters) {
-        Write-Log -Severity Error "Additional Heartbeat adapter not found"
-        Write-Log "Finished $FunctionName"
-        return
-    }
-
-    if (($Adapters | Measure-Object).Count -gt 1) {
-
-        Write-Log -Severity Error "Multiple possible heartbeat adapters found. Aborting."
-
-        $Adapters |
-            Select-Object Name, InterfaceDescription |
-            Format-Table -AutoSize
-         Write-Log "Finished $FunctionName"
-        return
-    }
-
-    $Adapter = $Adapters[0]
-
-    Write-Log "Selected adapter: $($Adapter.Name)"
-
-    #
-    # Verify adapter does not already contain HB IP
-    #
-    $ExistingIP = Get-NetIPAddress `
-        -InterfaceIndex $Adapter.ifIndex `
-        -AddressFamily IPv4 `
-        -ErrorAction SilentlyContinue |
-        Where-Object IPAddress -eq $HBIP
-
-    if ($ExistingIP) {
-                        Write-Log "Found adapter '$($Adapter.Name)' already configured with heartbeat IP $HBIP"
-
-                        if ($Adapter.Name -ne $NewNicName) {
-
-                            Write-Log "Renaming adapter '$($Adapter.Name)' to '$NewNicName'"
-
-                            Rename-NetAdapter `
-                                -Name $Adapter.Name `
-                                -NewName $NewNicName `
-                                -ErrorAction Stop
-                        }
-
-                        Write-Log "HeartBeat adapter already configured"
-                        Write-Log "Finished $FunctionName"
-                        return
-                    }
-
-    if ($PSCmdlet.ShouldProcess($Adapter.Name, "Configure Heartbeat NIC")) {
-
-        try {
-
-            #
-            # Rename adapter
-            #
-            Rename-NetAdapter `
-                -Name $Adapter.Name `
-                -NewName $NewNicName `
-                -ErrorAction Stop
-
-            #
-            # Remove existing IPv4 addresses
-            #
-            try {
-                $StaticIPs = Get-NetIPAddress `
-                    -InterfaceAlias $NewNicName `
-                    -AddressFamily IPv4 `
-                    -ErrorAction Stop |
-                Where-Object {
-                    $_.PrefixOrigin -eq 'Manual'
-                }
-            }
-            catch {
-                Write-Verbose "No IPv4 addresses found on adapter '$NewNicName'"
-                $StaticIPs = @()
-            }
-
-            if ($StaticIPs.Count -gt 0) {
-                $StaticIPs | Remove-NetIPAddress -Confirm:$false
-            }
-
-            #
-            # Apply address
-            #
-            New-NetIPAddress `
-                -InterfaceAlias $NewNicName `
-                -IPAddress $HBIP `
-                -PrefixLength $HBNetworkConfig.PrefixLength
-
-            Set-DnsClient `
-                -InterfaceAlias $NewNicName `
-                -RegisterThisConnectionsAddress $false
-
-            Write-Log "Heartbeat configured as $HBIP"
-        }
-        catch {
-            Write-Log -Severity Error $_.Exception.Message
-            Write-Log -Severity Error  "Finished $FunctionName"
-            return
-        }
-    }
-
-    Write-Log "Finished $FunctionName"
-}
-
-function Add-HeartBeatRouteCSV {
-
-    <#
-    .SYNOPSIS
-    Creates a static route between cluster heartbeat networks.
-
-    .DESCRIPTION
-    Uses cluster node information and DNS records to
-    calculate the required route and creates a persistent
-    heartbeat route on the HeartBeat adapter.
-
-    .PARAMETER None
-    This function does not accept parameters.
-
-    .EXAMPLE
-    AddHeartBeatRoute
-
-    Creates a route to the remote heartbeat network.
-
-    #>
-
-    [CmdletBinding(SupportsShouldProcess)]
-    param()
-
-    $FunctionName = $MyInvocation.MyCommand
-    Write-Log "Starting $FunctionName"
-
-    try {
-        $CsvPath = "C:\WINDOWS\Build\Config\WSFCHeartBeatCSV\HeartBeatNetworks.csv"
-        $RouteNetworks = Import-Csv $CsvPath -ErrorAction Stop
-        }
-
-    catch {
-        Write-Log -Severity Error "Failed to load CSV file '$CsvPath'"
-        Write-Log "Finished $FunctionName"
-        return
-        }
-
-    $CsvPath = "C:\WINDOWS\Build\Config\WSFCHeartBeatCSV\HeartBeatNetworks.csv"
-    $RouteNetworks = Import-Csv $CsvPath
-
-    try {
-
-        #
-        # Validate cluster membership
-        #
-        try {
-            $null = Get-Cluster -ErrorAction Stop
-        }
-        catch {
-            Write-Log -Severity Error "This server is not a cluster node."
-            Write-Log "Finished $FunctionName"
-            return
-        }
-
-        #
-        # Validate heartbeat adapter exists
-        #
-        $NewNicName = "HeartBeat"
-
-        $Adapter = Get-NetAdapter `
-            -Name $NewNicName `
-            -ErrorAction SilentlyContinue
-
-        if (-not $Adapter) {
-            Write-Log -Severity Error "Adapter '$NewNicName' not found."
-            Write-Log "Finished $FunctionName"
-            return
-        }
-
-        #
-        # Determine local and remote nodes
-        #
-        $SiteA = 'N01','N02'
-        $SiteB = 'N03','N04'
-
-        $LocalNode = $env:COMPUTERNAME
-
-        $NodeSuffix = $LocalNode.Substring($LocalNode.Length - 3)
-
-        if ($NodeSuffix -in $SiteA)
-        {
-            $SameSiteNodes = (Get-ClusterNode).Name | Where-Object {
-                $_ -match 'N01|N02' -and $_ -ne $LocalNode
-            }
-
-            $RemoteSiteNodes = (Get-ClusterNode).Name | Where-Object {
-                $_ -match 'N03|N04'
-            }
-        }
-        else
-        {
-            $SameSiteNodes = (Get-ClusterNode).Name | Where-Object {
-                $_ -match 'N03|N04' -and $_ -ne $LocalNode
-            }
-
-            $RemoteSiteNodes = (Get-ClusterNode).Name | Where-Object {
-                $_ -match 'N01|N02'
-            }
-        }
-
-        $RemoteNode = $RemoteSiteNodes | Select-Object -First 1
-
-        if (-not $RemoteNode) {
-               try {
-                $RemoteNode = (Get-ClusterNode |
-                Where-Object Name -ne $LocalNode).Name        
-
-            }
-            catch{
-                Write-Log -Severity Error "Unable to identify remote cluster node."
-                Write-Log "Finished $FunctionName"
-                return
-                }
-        }
-
-        #
-        # Resolve heartbeat DNS records
-        #
-        try {
-            $RemoteHBIP = (Resolve-DnsName "$RemoteNode-HB" -ErrorAction Stop).IPAddress
-            $LocalHBIP  = (Resolve-DnsName "$LocalNode-HB" -ErrorAction Stop).IPAddress
-        }
-        catch {
-            Write-Log -Severity Error "Failed to resolve heartbeat DNS records."
-            Write-Log "Finished $FunctionName"
-            return
-        }
-
-        # Build route information from CSV
-        #
-        $RouteConfig = $null
-
-        $RemoteIPObj = [System.Net.IPAddress]::Parse($RemoteHBIP)
-
-        #
-        # Build route information from CSV
-        #
-        $RemoteRouteConfig = $null
-        $LocalRouteConfig  = $null
-
-        foreach ($Route in $RouteNetworks)
-        {
-            $MaskBytes = ([System.Net.IPAddress]::Parse($Route.SubnetMask)).GetAddressBytes()
-
-            #
-            # Remote HB lookup
-            #
-            $RemoteIPBytes = ([System.Net.IPAddress]::Parse($RemoteHBIP)).GetAddressBytes()
-
-            $RemoteNetworkBytes = for ($i = 0; $i -lt 4; $i++)
-            {
-                $RemoteIPBytes[$i] -band $MaskBytes[$i]
-            }
-
-            $RemoteNetwork = ([System.Net.IPAddress]::new($RemoteNetworkBytes)).ToString()
-
-            if ($RemoteNetwork -eq $Route.Network)
-            {
-                $RemoteRouteConfig = $Route
-            }
-
-            #
-            # Local HB lookup
-            #
-            $LocalIPBytes = ([System.Net.IPAddress]::Parse($LocalHBIP)).GetAddressBytes()
-
-            $LocalNetworkBytes = for ($i = 0; $i -lt 4; $i++)
-            {
-                $LocalIPBytes[$i] -band $MaskBytes[$i]
-            }
-
-            $LocalNetwork = ([System.Net.IPAddress]::new($LocalNetworkBytes)).ToString()
-
-            if ($LocalNetwork -eq $Route.Network)
-            {
-                $LocalRouteConfig = $Route
-            }
-        }
-
-        if (-not $RemoteRouteConfig)
-        {
-            Write-Log -Severity Error "No matching remote network found for $RemoteHBIP"
-            Write-Log "Finished $FunctionName"
-            return
-        }
-
-        if (-not $LocalRouteConfig)
-        {
-            Write-Log -Severity Error "No matching local network found for $LocalHBIP"
-            Write-Log "Finished $FunctionName"
-            return
         }
         
-        #
-        # No route required when both heartbeat IPs belong to the same network
-        #
-        if ($LocalRouteConfig.Network -eq $RemoteRouteConfig.Network)
-        {
-            Write-Log "Local heartbeat network  : $($LocalRouteConfig.Network)"
-            Write-Log "Remote heartbeat network : $($RemoteRouteConfig.Network)"
-            Write-Log "Local and remote cluster nodes are on the same heartbeat network."
-            Write-Log "Static route not required."
+        if ($Failures -eq 0) {
 
+            Write-Log "All DNS and ping tests passed."
+            Write-Log "Finished $FunctionName"
+            return
+        }
+        else {
+
+            Write-Log -Severity Error "$Failures validation test(s) failed."
             Write-Log "Finished $FunctionName"
             return
         }
 
-        $RouteConfig = $RemoteRouteConfig
-        $LocalGatewayIP = $LocalRouteConfig.Gateway
-
-        Write-Log "Matched CSV Network : $($RouteConfig.Network)"
-        Write-Log "Matched CSV Gateway : $($RouteConfig.Gateway)"
-        Write-Log "Matched CSV Mask    : $($RouteConfig.SubnetMask)"
-
-        $PrefixLength = switch ($RouteConfig.SubnetMask)
-        {
-            '255.255.254.0'   { 23 }
-            '255.255.255.0'   { 24 }
-            '255.255.255.128' { 25 }
-            '255.255.255.192' { 26 }
-            '255.255.255.224' { 27 }
-            '255.255.255.240' { 28 }
-            '255.255.255.248' { 29 }
-            '255.255.255.252' { 30 }
-            default { throw "Unsupported subnet mask $($RouteConfig.SubnetMask)" }
-        }
-
-        $DestPrefix = "$($RouteConfig.Network)/$PrefixLength"
-
-        Write-Log "Remote Heartbeat IP : $RemoteHBIP"
-        Write-Log "Local Heartbeat IP  : $LocalHBIP"
-        Write-Log "Destination Prefix  : $DestPrefix"
-        Write-Log "Next Hop            : $LocalGatewayIP"
-
-        #
-        # Check for existing route
-        #
-        $ExistingRoute = Get-NetRoute `
-            -DestinationPrefix $DestPrefix `
-            -ErrorAction SilentlyContinue |
-            Where-Object {
-                $_.NextHop -eq $LocalGatewayIP
-            }
-
-        if ($ExistingRoute) {
-            Write-Log "Route already exists."
-            Write-Log "Finished $FunctionName"
-            return
-        }
-
-        #
-        # Create route
-        #
-        if ($PSCmdlet.ShouldProcess($NewNicName, "Add heartbeat route")) {
-
-            New-NetRoute `
-                -DestinationPrefix $DestPrefix `
-                -NextHop $LocalGatewayIP `
-                -InterfaceAlias $NewNicName `
-                -ErrorAction Stop
-
-            Write-Log "Route added successfully."
-        }
-
-        Write-Log "Finished $FunctionName"
     }
     catch {
-        Write-Log -Severity Error "Function failed"
-        Write-Log -Severity Error "Exception : $($_.Exception.Message)"
-        Write-Log -Severity Error "Line      : $($_.InvocationInfo.ScriptLineNumber)"
-        Write-Log -Severity Error "Statement : $($_.InvocationInfo.Line.Trim())"
-        Write-Log -Severity Error "Finished $FunctionName"
+
+        Write-Log "Function failed"
+        Write-Log "Exception : $($_.Exception.Message)"
+        Write-Log "Line      : $($_.InvocationInfo.ScriptLineNumber)"
+        Write-Log "Statement : $($_.InvocationInfo.Line.Trim())"
+
+        Write-Log "Finished $FunctionName"
         return
     }
-
     Write-Log "Finished $FunctionName"
 }
 
