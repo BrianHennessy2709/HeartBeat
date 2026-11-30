@@ -258,16 +258,12 @@ function Set-DataNIC {
         $DataNicName = "Data"
 
         #
-        # Find Domain Controller
+        # Find DNS Server
         #
-        $DomainController = (
-            Resolve-DnsName `
-                -Type SRV `
-                "_ldap._tcp.dc._msdcs.$env:USERDNSDOMAIN" |
-            Select-Object -First 1 -ExpandProperty NameTarget
-        ).TrimEnd('.')
+        $DNSNic = Get-CimInstance Win32_NetworkAdapterConfiguration | Where { $_.DNSServerSearchOrder -ne $null }
+        $DNSServer = $DNSNic.DNSServerSearchOrder[0]
 
-        Write-Log "Using domain controller $DomainController"
+        Write-Log "Using DNS Server $DNSServer"
 
         #
         # Build Data DNS record
@@ -287,7 +283,7 @@ function Set-DataNIC {
                 -Name $DataDNS `
                 -Type A `
                 -DnsOnly `
-                -Server $DomainController `
+                -Server $DNSServer `
                 -ErrorAction Stop |
                 Select-Object -First 1 -ExpandProperty IPAddress
 
@@ -695,11 +691,11 @@ function Set-HeartbeatClusterNetwork {
 
     Renames the matching cluster network and sets the
     cluster network role to Internal Cluster Communications.
-
     #>
 
     [CmdletBinding(SupportsShouldProcess)]
     param()
+
     $FunctionName = $MyInvocation.MyCommand
     Write-Log "Starting $FunctionName"
 
@@ -724,15 +720,11 @@ function Set-HeartbeatClusterNetwork {
     }
     catch {
         Write-Log -Severity Error "Unable to communicate with the failover cluster."
-         Write-Log "Finished $FunctionName"
+        Write-Log "Finished $FunctionName"
         return
     }
 
     Write-Log "Connected to cluster: $($Cluster.Name)"
-
-    #Add wait to allow the Cluster Network to create
-    Write-Log "Waiting for Cluster Network"
-    Start-Sleep -Seconds 10
 
     # Build expected heartbeat DNS record
     $CS = Get-CimInstance Win32_ComputerSystem
@@ -742,7 +734,7 @@ function Set-HeartbeatClusterNetwork {
 
     try {
         $HBIP = (Resolve-DnsName $HBDNS -ErrorAction Stop |
-            Where-Object {$_.Type -eq 'A'} |
+            Where-Object { $_.Type -eq 'A' } |
             Select-Object -ExpandProperty IPAddress -First 1)
     }
     catch {
@@ -759,84 +751,133 @@ function Set-HeartbeatClusterNetwork {
 
     Write-Log "Heartbeat IP: $HBIP"
 
-    # Build subnet prefix
-    $HBPrefix = ($HBIP -split '\.')[0..2] -join '.'
+    # Get local NIC configuration for the HB IP
+    $HBNetIP = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Where-Object { $_.IPAddress -eq $HBIP } |
+        Select-Object -First 1
 
-    Write-Log "Expected subnet prefix: $HBPrefix"
-
-    # Find matching cluster networks
-    $Matches = Get-ClusterNetwork | Where-Object {
-        $_.Address -like "$HBPrefix*"
+    if (-not $HBNetIP) {
+        Write-Log -Severity Error "Unable to determine subnet information for $HBIP"
+        Write-Log "Finished $FunctionName"
+        return
     }
 
-    if ($Matches.Count -eq 0) {
-        Write-Log -Severity Error "No cluster network found matching subnet prefix $HBPrefix"
+    $PrefixLength = $HBNetIP.PrefixLength
+
+    Write-Log "Heartbeat Prefix Length: /$PrefixLength"
+
+    # Calculate network address
+    $IPBytes = [System.Net.IPAddress]::Parse($HBIP).GetAddressBytes()
+
+    $Mask = [uint32]::MaxValue
+    $Mask = $Mask -shl (32 - $PrefixLength)
+
+    $MaskBytes = @(
+        ($Mask -shr 24) -band 255
+        ($Mask -shr 16) -band 255
+        ($Mask -shr 8)  -band 255
+        $Mask -band 255
+    )
+
+    $NetworkBytes = 0..3 | ForEach-Object {
+        $IPBytes[$_] -band $MaskBytes[$_]
+    }
+
+    $NetworkAddress = ([System.Net.IPAddress]::new($NetworkBytes)).IPAddressToString
+
+    Write-Log "Expected network address: $NetworkAddress/$PrefixLength"
+
+    #
+    # Wait for cluster network to appear
+    #
+    $TimeoutSeconds = 60
+    $PollInterval = 5
+    $Elapsed = 0
+    $Matches = $null
+
+    Write-Log "Waiting for cluster network $NetworkAddress"
+
+    do {
+
+        $Matches = Get-ClusterNetwork | Where-Object {
+            $_.Address -eq $NetworkAddress
+        }
+
+        if ($Matches) {
+            Write-Log "Cluster network discovered after $Elapsed seconds."
+            break
+        }
+
+        Start-Sleep -Seconds $PollInterval
+        $Elapsed += $PollInterval
+
+    } while ($Elapsed -lt $TimeoutSeconds)
+
+    if (-not $Matches) {
+        Write-Log -Severity Error "Cluster network $NetworkAddress not found after $TimeoutSeconds seconds."
         Write-Log "Finished $FunctionName"
         return
     }
 
     if ($Matches.Count -gt 1) {
-        Write-Log -Severity Error "Multiple cluster networks match subnet prefix $HBPrefix. Aborting."
+
+        Write-Log -Severity Error "Multiple cluster networks match network address $NetworkAddress. Aborting."
 
         $Matches |
             Select-Object Name, Address, Role |
             Format-Table -AutoSize
 
-            Write-Log "Finished $FunctionName"
-
+        Write-Log "Finished $FunctionName"
         return
     }
 
     $HBNet = $Matches[0]
 
-    # Additional subnet validation
-    $NetworkPrefix = ($HBNet.Address -split '\.')[0..2] -join '.'
-
-    if ($NetworkPrefix -ne $HBPrefix) {
+    # Additional validation
+    if ($HBNet.Address -ne $NetworkAddress) {
         Write-Log -Severity Error @"
-Subnet validation failed.
+Network validation failed.
 
-DNS subnet     : $HBPrefix
-Cluster subnet : $NetworkPrefix
+Expected network : $NetworkAddress
+Cluster network  : $($HBNet.Address)
 
 No changes made.
 "@
+
         Write-Log "Finished $FunctionName"
         return
     }
 
     # Prevent renaming an already configured network
     if ($HBNet.Name -notmatch '^Cluster Network') {
-    #if ($HBNet.Name -eq "Heartbeat-$HBPrefix") {
 
-        Write-Log -Severity Error "Matched network is already named:$($HBNet.Name):Aborting to prevent accidental modification."
+        Write-Log -Severity Error "Matched network is already named: $($HBNet.Name). Aborting to prevent accidental modification."
         Write-Log "Finished $FunctionName"
-
         return
     }
 
-    
+    $NewName = "HeartBeat-$NetworkAddress/$PrefixLength"
+
     Write-Log "Validation Summary"
-    Write-Log "------------------"
     Write-Log "Cluster       : $($Cluster.Name)"
     Write-Log "DNS Record    : $HBDNS"
     Write-Log "Heartbeat IP  : $HBIP"
+    Write-Log "Prefix Length : $PrefixLength"
     Write-Log "Network Name  : $($HBNet.Name)"
     Write-Log "Network Addr  : $($HBNet.Address)"
     Write-Log "Current Role  : $($HBNet.Role)"
-    Write-Log "New Name      : Heartbeat-$HBPrefix"
+    Write-Log "New Name      : $NewName"
     Write-Log "New Role      : 1"
-    
 
     if ($PSCmdlet.ShouldProcess($HBNet.Name, "Rename network and set Role=1")) {
 
-        $HBNet.Name = "Heartbeat-$HBPrefix"
+        $HBNet.Name = $NewName
         $HBNet.Role = 1
 
-       
         Write-Log "Successfully updated cluster network."
         Write-Log "Name : $($HBNet.Name)"
     }
+
     Write-Log "Finished $FunctionName"
 }
 
@@ -1096,10 +1137,8 @@ function Test-HeartBeatDNS {
         $CS = Get-CimInstance Win32_ComputerSystem
 
         $Domain = $CS.Domain
-        $DomainController = (
-    	Resolve-DnsName -Type SRV "_ldap._tcp.dc._msdcs.$env:USERDNSDOMAIN" |
-	Select-Object -First 1 -ExpandProperty NameTarget
-	).TrimEnd('.')
+        $DNSNic = Get-CimInstance Win32_NetworkAdapterConfiguration | Where { $_.DNSServerSearchOrder -ne $null }
+        $DNSServer = $DNSNic.DNSServerSearchOrder[0]
 
         $Records = @(
             $CS.DNSHostName
@@ -1127,7 +1166,7 @@ function Test-HeartBeatDNS {
                     -Name $FQDN `
                     -Type A `
                     -DnsOnly `
-                    -Server $DomainController `
+                    -Server $DNSServer `
                     -ErrorAction Stop |
                     Select-Object -First 1 -ExpandProperty IPAddress
 
@@ -1644,7 +1683,6 @@ No changes made.
 
     
     Write-Log "Validation Summary"
-    Write-Log "------------------"
     Write-Log "Cluster       : $($Cluster.Name)"
     Write-Log "DNS Record    : $HBXDNS"
     Write-Log "X-Heartbeat IP  : $HBXIP"
@@ -2996,6 +3034,20 @@ function Add-HeartBeatRouteCSV {
             Write-Log "Finished $FunctionName"
             return
         }
+        
+        #
+        # No route required when both heartbeat IPs belong to the same network
+        #
+        if ($LocalRouteConfig.Network -eq $RemoteRouteConfig.Network)
+        {
+            Write-Log "Local heartbeat network  : $($LocalRouteConfig.Network)"
+            Write-Log "Remote heartbeat network : $($RemoteRouteConfig.Network)"
+            Write-Log "Local and remote cluster nodes are on the same heartbeat network."
+            Write-Log "Static route not required."
+
+            Write-Log "Finished $FunctionName"
+            return
+        }
 
         $RouteConfig = $RemoteRouteConfig
         $LocalGatewayIP = $LocalRouteConfig.Gateway
@@ -3035,7 +3087,7 @@ function Add-HeartBeatRouteCSV {
             }
 
         if ($ExistingRoute) {
-            Write-Log -Severity Error "Route already exists."
+            Write-Log "Route already exists."
             Write-Log "Finished $FunctionName"
             return
         }
@@ -3063,198 +3115,6 @@ function Add-HeartBeatRouteCSV {
         Write-Log -Severity Error "Statement : $($_.InvocationInfo.Line.Trim())"
         Write-Log -Severity Error "Finished $FunctionName"
         return
-    }
-
-    Write-Log "Finished $FunctionName"
-}
-
-function Set-HeartbeatClusterNetworkCSV {
-
-    <#
-    .SYNOPSIS
-    Configures the Failover Cluster heartbeat network using a CSV file for network information
-
-    .DESCRIPTION
-    Identifies the cluster network matching the HeartBeat
-    DNS subnet and updates the network name and role
-    within the cluster configuration.
-
-    .PARAMETER None
-    This function does not accept parameters.
-
-    .EXAMPLE
-    Set-HeartbeatClusterNetwork
-
-    Renames the matching cluster network and sets the
-    cluster network role to Internal Cluster Communications.
-
-    #>
-
-    [CmdletBinding(SupportsShouldProcess)]
-    param()
-
-    $FunctionName = $MyInvocation.MyCommand
-    Write-Log "Starting $FunctionName"
-
-    # Verify Cluster Service exists and is running
-    $ClusterService = Get-Service -Name ClusSvc -ErrorAction SilentlyContinue
-
-    if (-not $ClusterService) {
-        Write-Log -Severity Error "Cluster Service (ClusSvc) not found on this server."
-        Write-Log "Finished $FunctionName"
-        return
-    }
-
-    if ($ClusterService.Status -ne 'Running') {
-        Write-Log -Severity Error "Cluster Service is not running. Current state: $($ClusterService.Status)"
-        Write-Log "Finished $FunctionName"
-        return
-    }
-
-    # Verify cluster connectivity
-    try {
-        $Cluster = Get-Cluster -ErrorAction Stop
-    }
-    catch {
-        Write-Log -Severity Error "Unable to communicate with the failover cluster."
-        Write-Log "Finished $FunctionName"
-        return
-    }
-
-    Write-Log "Connected to cluster: $($Cluster.Name)"
-
-    # Add wait to allow the Cluster Network to create
-    Write-Log "Waiting for Cluster Network"
-    Start-Sleep -Seconds 10
-
-    # Build expected heartbeat DNS record
-    $CS = Get-CimInstance Win32_ComputerSystem
-    $HBDNS = "$($CS.DNSHostName)-HB.$($CS.Domain)"
-
-    Write-Log "Resolving heartbeat DNS record: $HBDNS"
-
-    try {
-        $HBIP = (Resolve-DnsName $HBDNS -ErrorAction Stop |
-            Where-Object { $_.Type -eq 'A' } |
-            Select-Object -ExpandProperty IPAddress -First 1)
-    }
-    catch {
-        Write-Log -Severity Error "Failed to resolve $HBDNS"
-        Write-Log "Finished $FunctionName"
-        return
-    }
-
-    if (-not $HBIP) {
-        Write-Log -Severity Error "No IPv4 address returned from DNS."
-        Write-Log "Finished $FunctionName"
-        return
-    }
-
-    Write-Log "Heartbeat IP: $HBIP"
-
-    # Get local NIC configuration for the HB IP
-    $HBNetIP = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-        Where-Object { $_.IPAddress -eq $HBIP } |
-        Select-Object -First 1
-
-    if (-not $HBNetIP) {
-        Write-Log -Severity Error "Unable to determine subnet information for $HBIP"
-        Write-Log "Finished $FunctionName"
-        return
-    }
-
-    $PrefixLength = $HBNetIP.PrefixLength
-
-    Write-Log "Heartbeat Prefix Length: /$PrefixLength"
-
-    # Calculate network address
-    $IPBytes = [System.Net.IPAddress]::Parse($HBIP).GetAddressBytes()
-
-    $Mask = [uint32]::MaxValue
-    $Mask = $Mask -shl (32 - $PrefixLength)
-
-    $MaskBytes = @(
-        ($Mask -shr 24) -band 255
-        ($Mask -shr 16) -band 255
-        ($Mask -shr 8) -band 255
-        $Mask -band 255
-    )
-
-    $NetworkBytes = 0..3 | ForEach-Object {
-        $IPBytes[$_] -band $MaskBytes[$_]
-    }
-
-    $NetworkAddress = ([System.Net.IPAddress]::new($NetworkBytes)).IPAddressToString
-
-    Write-Log "Expected network address: $NetworkAddress/$PrefixLength"
-
-    # Find matching cluster networks
-    $Matches = Get-ClusterNetwork | Where-Object {
-        $_.Address -eq $NetworkAddress
-    }
-
-    if ($Matches.Count -eq 0) {
-        Write-Log -Severity Error "No cluster network found matching network address $NetworkAddress"
-        Write-Log "Finished $FunctionName"
-        return
-    }
-
-    if ($Matches.Count -gt 1) {
-        Write-Log -Severity Error "Multiple cluster networks match network address $NetworkAddress. Aborting."
-
-        $Matches |
-            Select-Object Name, Address, Role |
-            Format-Table -AutoSize
-
-        Write-Log "Finished $FunctionName"
-        return
-    }
-
-    $HBNet = $Matches[0]
-
-    # Additional validation
-    if ($HBNet.Address -ne $NetworkAddress) {
-        Write-Log -Severity Error @"
-Network validation failed.
-
-Expected network : $NetworkAddress
-Cluster network  : $($HBNet.Address)
-
-No changes made.
-"@
-        Write-Log "Finished $FunctionName"
-        return
-    }
-
-    # Prevent renaming an already configured network
-    if ($HBNet.Name -notmatch '^Cluster Network') {
-
-        Write-Log -Severity Error "Matched network is already named:$($HBNet.Name):Aborting to prevent accidental modification."
-        Write-Log "Finished $FunctionName"
-        return
-    }
-
-    $NewName = "HeartBeat-$NetworkAddress/$PrefixLength"
-
-    Write-Log "Validation Summary"
-    Write-Log "------------------"
-    Write-Log "Cluster       : $($Cluster.Name)"
-    Write-Log "DNS Record    : $HBDNS"
-    Write-Log "Heartbeat IP  : $HBIP"
-    Write-Log "Prefix Length : $PrefixLength"
-    Write-Log "Network Name  : $($HBNet.Name)"
-    Write-Log "Network Addr  : $($HBNet.Address)"
-    Write-Log "Current Role  : $($HBNet.Role)"
-    Write-Log "New Name      : $NewName"
-    Write-Log "New Role      : 1"
-
-    if ($PSCmdlet.ShouldProcess($HBNet.Name, "Rename network and set Role=1")) {
-
-        $HBNet.Name = $NewName
-        $HBNet.Role = 1
-
-        Write-Log "Successfully updated cluster network."
-        Write-Log "Name : $($HBNet.Name)"
     }
 
     Write-Log "Finished $FunctionName"
@@ -3302,10 +3162,8 @@ function Test-HeartBeatDNSAllNode {
         $CS = Get-CimInstance Win32_ComputerSystem
 
         $Domain = $CS.Domain
-        $DomainController = (
-    	Resolve-DnsName -Type SRV "_ldap._tcp.dc._msdcs.$env:USERDNSDOMAIN" |
-	Select-Object -First 1 -ExpandProperty NameTarget
-	).TrimEnd('.')
+        $DNSNic = Get-CimInstance Win32_NetworkAdapterConfiguration | Where { $_.DNSServerSearchOrder -ne $null }
+        $DNSServer = $DNSNic.DNSServerSearchOrder[0]
 
         $Failures = 0
         $Records = @()
@@ -3353,7 +3211,7 @@ function Test-HeartBeatDNSAllNode {
                     -Name $FQDN `
                     -Type A `
                     -DnsOnly `
-                    -Server $DomainController `
+                    -Server $DNSServer `
                     -ErrorAction Stop |
                     Select-Object -First 1 -ExpandProperty IPAddress
 
@@ -3419,7 +3277,7 @@ function Invoke-HeartBeatDeployment {
 
     Set-HeartBeatNICfromDNS
 
-    Set-HeartbeatClusterNetworkCSV
+    Set-HeartbeatClusterNetwork
 
     Add-HeartBeatRouteCSV
 
