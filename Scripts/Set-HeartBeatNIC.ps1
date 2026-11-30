@@ -1,9 +1,9 @@
 ﻿<#
 
 .FILENAME
-    Cluster_Heartbeat.ps1
+    Set-HeartBeatNICCSV.ps1
 .DESCRIPTION
-    Cleans up modules & scripts foor Windws Defender Featue remediation
+    Configures the new HeartBeat adapter based on the CSV Input file
 .CHANGE HISTORY
     VERION | DATE   | AUTHOR | DETIALS
     0.1    | NOV 26 | BH     | TEST

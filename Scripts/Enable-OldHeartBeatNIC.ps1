@@ -1,9 +1,9 @@
 ﻿<#
 
 .FILENAME
-    Cluster_Heartbeat.ps1
+    Enable-OldHeartBeatNIC.ps1
 .DESCRIPTION
-    Cleans up modules & scripts foor Windws Defender Featue remediation
+    Enables L3 Stretched network adapter for Rollback via WSFC HeartBeat
 .CHANGE HISTORY
     VERION | DATE   | AUTHOR | DETIALS
     0.1    | NOV 26 | BH     | TEST

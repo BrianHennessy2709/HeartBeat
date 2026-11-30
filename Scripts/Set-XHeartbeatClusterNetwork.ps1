@@ -1,9 +1,9 @@
 ﻿<#
 
 .FILENAME
-    Cluster_Heartbeat.ps1
+    Set-XHeartbeatClusterNetwork.ps1
 .DESCRIPTION
-    Cleans up modules & scripts foor Windws Defender Featue remediation
+    Renames the Failover Cluster Network Name based on the IP Address
 .CHANGE HISTORY
     VERION | DATE   | AUTHOR | DETIALS
     0.1    | NOV 26 | BH     | TEST

@@ -1,12 +1,12 @@
 ﻿<#
 
 .FILENAME
-    Cluster_Heartbeat.ps1
+    Add-HeartBeatRoute.ps1
 .DESCRIPTION
-    Cleans up modules & scripts foor Windws Defender Featue remediation
+    Adds a persistent route for the Cluster heatbeat network
 .CHANGE HISTORY
-    VERION | DATE   | AUTHOR | DETIALS
-    0.1    | NOV 26 | BH     | TEST
+    VERION | DATE   | AUTHOR | DETAILS
+    1.0    | NOV 26 | BH     | Add a static route
 
 #>
 

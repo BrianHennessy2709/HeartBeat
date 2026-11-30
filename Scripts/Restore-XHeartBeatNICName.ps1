@@ -3,7 +3,7 @@
 .FILENAME
     Restore-XHeartBeatNICName.ps1
 .DESCRIPTION
-    Cleans up modules & scripts foor Windws Defender Featue remediation
+    Renames the Network Adapater Alias for Rollback of HeartBeat Migration
 .CHANGE HISTORY
     VERION | DATE   | AUTHOR | DETIALS
     0.1    | NOV 26 | BH     | TEST
