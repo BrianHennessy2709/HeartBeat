@@ -1775,6 +1775,164 @@ Restore-HeartBeatNIC
     }
 }
 
+function Restore-XHeartbeatClusterNetwork {
+
+    <#
+    .SYNOPSIS
+    Restores the Failover Cluster heartbeat network.
+
+    .DESCRIPTION
+    Identifies the cluster network matching the HeartBeat
+    DNS subnet and updates the network name and role
+    within the cluster configuration.
+
+    .PARAMETER None
+    This function does not accept parameters.
+
+    .EXAMPLE
+    Restore-HeartbeatClusterNetwork
+
+    Renames the matching cluster network and sets the
+    cluster network role to Internal Cluster Communications.
+
+    #>
+
+    [CmdletBinding(SupportsShouldProcess)]
+    param()
+    $FunctionName = $MyInvocation.MyCommand
+
+    $HBRollbackName = "HeartBeat"
+
+    Write-Log "Starting $FunctionName"
+
+    # Verify Cluster Service exists and is running
+    $ClusterService = Get-Service -Name ClusSvc -ErrorAction SilentlyContinue
+
+    if (-not $ClusterService) {
+        Write-Log -Severity Error "Cluster Service (ClusSvc) not found on this server."
+        Write-Log "Finished $FunctionName"
+        return
+    }
+
+    if ($ClusterService.Status -ne 'Running') {
+        Write-Log -Severity Error "Cluster Service is not running. Current state: $($ClusterService.Status)"
+        Write-Log "Finished $FunctionName"
+        return
+    }
+
+    # Verify cluster connectivity
+    try {
+        $Cluster = Get-Cluster -ErrorAction Stop
+    }
+    catch {
+        Write-Log -Severity Error "Unable to communicate with the failover cluster."
+         Write-Log "Finished $FunctionName"
+        return
+    }
+
+    Write-Log "Connected to cluster: $($Cluster.Name)"
+    
+    # Build expected heartbeat DNS record
+    $CS = Get-CimInstance Win32_ComputerSystem
+    $HBXDNS = "$($CS.DNSHostName)-HBX.$($CS.Domain)"
+
+    Write-Log "Resolving heartbeat DNS record: $HBXDNS"
+
+    try {
+        $HBXIP = (Resolve-DnsName $HBXDNS -ErrorAction Stop |
+            Where-Object {$_.Type -eq 'A'} |
+            Select-Object -ExpandProperty IPAddress -First 1)
+    }
+    catch {
+        Write-Log -Severity Error "Failed to resolve $HBXDNS"
+        Write-Log "Finished $FunctionName"
+        return
+    }
+
+    if (-not $HBXIP) {
+        Write-Log -Severity Error "No IPv4 address returned from DNS."
+        Write-Log "Finished $FunctionName"
+        return
+    }
+
+    Write-Log "X-Heartbeat IP: $HBXIP"
+
+    # Build subnet prefix
+    $HBXPrefix = ($HBXIP -split '\.')[0..2] -join '.'
+
+    Write-Log "Expected subnet prefix: $HBXPrefix"
+
+    # Find matching cluster networks
+    $Matches = Get-ClusterNetwork | Where-Object {
+        $_.Address -like "$HBXPrefix*"
+    }
+
+    if ($Matches.Count -eq 0) {
+        Write-Log -Severity Error "No cluster network found matching subnet prefix $HBXPrefix"
+        Write-Log "Finished $FunctionName"
+        return
+    }
+
+    if ($Matches.Count -gt 1) {
+        Write-Log -Severity Error "Multiple cluster networks match subnet prefix $HBXPrefix. Aborting."
+
+        $Matches |
+            Select-Object Name, Address, Role |
+            Format-Table -AutoSize
+
+            Write-Log "Finished $FunctionName"
+
+        return
+    }
+
+    $HBXNet = $Matches[0]
+
+    # Additional subnet validation
+    $NetworkPrefix = ($HBXNet.Address -split '\.')[0..2] -join '.'
+
+    if ($NetworkPrefix -ne $HBXPrefix) {
+        Write-Log -Severity Error @"
+Subnet validation failed.
+
+DNS subnet     : $HBXPrefix
+Cluster subnet : $NetworkPrefix
+
+No changes made.
+"@
+        Write-Log "Finished $FunctionName"
+        return
+    }
+
+    # Prevent renaming an already configured network
+    if ($HBXNet.Name -eq $HBRollbackName) {
+
+        Write-Log -Severity Error "Matched network is already named:$($HBXNet.Name):Aborting to prevent accidental modification."
+        Write-Log "Finished $FunctionName"
+
+        return
+    }
+    
+    Write-Log "Validation Summary"
+    Write-Log "Cluster       : $($Cluster.Name)"
+    Write-Log "DNS Record    : $HBXDNS"
+    Write-Log "X-Heartbeat IP  : $HBXIP"
+    Write-Log "Network Name  : $($HBXNet.Name)"
+    Write-Log "Network Addr  : $($HBXNet.Address)"
+    Write-Log "Current Role  : $($HBXNet.Role)"
+    Write-Log "New Name      : $HBRollbackName"
+    Write-Log "New Role      : 1"    
+
+    if ($PSCmdlet.ShouldProcess($HBXNet.Name, "Rename network and set Role=1")) {
+
+        $HBXNet.Name = $HBRollbackName
+        $HBXNet.Role = 1
+       
+        Write-Log "Successfully updated cluster network."
+        Write-Log "Name : $($HBXNet.Name)"
+    }
+    Write-Log "Finished $FunctionName"
+}
+
 function Restore-HeartBeatNIC {
 
      <#
@@ -3312,6 +3470,6 @@ function Invoke-HeartBeatRollback {
 
     Restore-XHeartBeatNICName
 
-    Set-XHeartbeatClusterNetwork
+    Restore-XHeartbeatClusterNetwork
 
 }
