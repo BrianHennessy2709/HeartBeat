@@ -2286,6 +2286,7 @@ function Disable-OldHeartBeatNIC {
 }
 
 function Enable-OldHeartBeatNIC {
+
     <#
     .SYNOPSIS
     Enables the legacy HeartBeat-X adapter.
@@ -2304,7 +2305,6 @@ function Enable-OldHeartBeatNIC {
 
     #>
 
-
     [CmdletBinding(SupportsShouldProcess)]
     param()
 
@@ -2312,6 +2312,25 @@ function Enable-OldHeartBeatNIC {
     Write-Log "Starting $FunctionName"
 
     try {
+
+        #
+        # Resolve local HBX DNS record
+        #
+        $ComputerName = $env:COMPUTERNAME
+        $DomainName   = (Get-CimInstance Win32_ComputerSystem).Domain
+        $HBXFQDN      = "$ComputerName-HBX.$DomainName"
+
+        Write-Log "FQDN:$HBXFQDN"
+
+        try {
+            $HBXIP = (Resolve-DnsName $HBXFQDN -ErrorAction Stop).IPAddress
+            Write-Log "Heartbeat-X IP: $HBXIP"
+        }
+        catch {
+            Write-Log -Severity Error "Failed to resolve HBX DNS record '$HBXFQDN'"
+            Write-Log "Finished $FunctionName"
+            return
+        }
 
         #
         # Find disabled legacy heartbeat adapter
@@ -2327,7 +2346,9 @@ function Enable-OldHeartBeatNIC {
         }
 
         if (($Adapters | Measure-Object).Count -gt 1) {
+
             Write-Log -Severity Warning "Multiple adapters named 'X-HeartBeat' found."
+
             $Adapters |
                 Select-Object Name, InterfaceDescription, Status |
                 Format-Table -AutoSize
@@ -2338,14 +2359,15 @@ function Enable-OldHeartBeatNIC {
 
         $DisabledHeartBeat = $Adapters.Name
 
-        Write-Log "Found adapter: $DisabledHeartBeat"
+        Write-Log "Legacy heartbeat adapter found: $DisabledHeartBeat"
+        Write-Log "Current adapter state: $($Adapters.Status)"
 
         #
         # Verify adapter is not already enabled
         #
         if ($Adapters.Status -eq "Up") {
-            Write-Log -Severity Warning "Adapter '$DisabledHeartBeat' is already enabled."
 
+            Write-Log -Severity Warning "Adapter '$DisabledHeartBeat' is already enabled."
             Write-Log "Finished $FunctionName"
             return
         }
@@ -2361,8 +2383,23 @@ function Enable-OldHeartBeatNIC {
                 -ErrorAction Stop
 
             Write-Log "Enabled adapter: $DisabledHeartBeat"
-        }
 
+            $EnabledAdapter = Get-NetAdapter `
+                -Name $DisabledHeartBeat `
+                -ErrorAction Stop
+
+            Write-Log "New adapter state: $($EnabledAdapter.Status)"
+
+            $EnabledIP = Get-NetIPAddress `
+                -InterfaceAlias $DisabledHeartBeat `
+                -AddressFamily IPv4 `
+                -ErrorAction SilentlyContinue |
+                Select-Object -ExpandProperty IPAddress -First 1
+
+            if ($EnabledIP) {
+                Write-Log "Adapter IP address: $EnabledIP"
+            }
+        }
     }
     catch {
         Write-Log "Function failed"
@@ -2374,7 +2411,7 @@ function Enable-OldHeartBeatNIC {
         return
     }
 
-     Write-Log "Finished $FunctionName"
+    Write-Log "Finished $FunctionName"
 }
 
 function Restore-XHeartBeatNICName {
