@@ -735,7 +735,7 @@ function Set-HeartBeatNICCSV {
 
     try{
 
-     $CsvPath = "C:\Windows\Build\Config\WSFCHeartBeatCSV\HeartBeatNetworks.csv"
+     $CsvPath = "C:\Windows\Build\Config\WSFCHeartBeat\HeartBeatNetworks.csv"
         $NetworkConfig = Import-Csv $CsvPath
 
         $HBNetworkAddress = ($HBIP -split '\.')[0..2] -join '.'
@@ -923,7 +923,7 @@ function Set-HeartBeatNICfromDNS {
     Write-Log "Starting $FunctionName"
 
     $NewNicName = "HeartBeat"
-    $CsvPath = "C:\Windows\Build\Config\WSFCHeartBeatCSV\HeartBeatNetworks.csv"
+    $CsvPath = "C:\Windows\Build\Config\WSFCHeartBeat\HeartBeatNetworks.csv"
 
     try {
         $NetworkConfig = Import-Csv $CsvPath -ErrorAction Stop
@@ -1754,7 +1754,7 @@ function Add-HeartBeatRouteCSV {
     Write-Log "Starting $FunctionName"
 
     try {
-        $CsvPath = "C:\WINDOWS\Build\Config\WSFCHeartBeatCSV\HeartBeatNetworks.csv"
+        $CsvPath = "C:\WINDOWS\Build\Config\WSFCHeartBeat\HeartBeatNetworks.csv"
         $RouteNetworks = Import-Csv $CsvPath -ErrorAction Stop
         }
 
@@ -1764,7 +1764,7 @@ function Add-HeartBeatRouteCSV {
         return
         }
 
-    #$CsvPath = "C:\WINDOWS\Build\Config\WSFCHeartBeatCSV\HeartBeatNetworks.csv"
+    #$CsvPath = "C:\WINDOWS\Build\Config\WSFCHeartBeat\HeartBeatNetworks.csv"
     #$RouteNetworks = Import-Csv $CsvPath
 
     try {
@@ -2979,7 +2979,7 @@ function Remove-HeartBeatRouteCSV {
 
     try{
 
-        $CsvPath = "C:\WINDOWS\Build\Config\WSFCHeartBeatCSV\HeartBeatNetworks.csv"
+        $CsvPath = "C:\WINDOWS\Build\Config\WSFCHeartBeat\HeartBeatNetworks.csv"
         $RouteNetworks = Import-Csv $CsvPath
 
         if (-not $RouteNetworks) {

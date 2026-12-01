@@ -2,23 +2,26 @@
 
 .FILENAME
     Add-HeartBeatRoute.ps1
+
 .DESCRIPTION
-    Adds a persistent route for the Cluster heatbeat network
+    Adds a persistent route for the Cluster heartbeat network
+
 .CHANGE HISTORY
-    VERION | DATE   | AUTHOR | DETAILS
-    1.0    | NOV 26 | BH     | Add a static route
+    VERSION | DATE   | AUTHOR | DETAILS
+    1.0     | NOV 26 | BH     | Add a static route
 
 #>
 
 ###########################################################################################
-# Set Script details and Import Modules
-
-$BuildModulePath = "C:\Windows\Build\Modules"
-
-foreach ($Module in (Get-ChildItem -Path $BuildModulePath -Include '*.psm1' -Recurse)){
-
-        Import-Module $Module -Force
-
-        }
+# Import HeartBeatTools Module
 ###########################################################################################
+
+$ModulePath = "C:\Windows\Build\Modules\WSFCHeartBeat\HeartBeatTools.psd1"
+
+Import-Module $ModulePath -Force
+
+###########################################################################################
+# Execute Function
+###########################################################################################
+
 Add-HeartBeatRouteCSV
