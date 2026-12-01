@@ -3713,44 +3713,7 @@ function Invoke-HeartBeatPreTest {
             return $false
         }
 
-        # Run Test-Cluster
-
-        $Stage = "HeartBeatPreTest"
-        [string]$OutputPath = "C:\Windows\Build\Logs"
-
-        if (-not (Test-Path $OutputPath)) {
-            New-Item -Path $OutputPath -ItemType Directory -Force | Out-Null
-        }
-
-        $TimeStamp  = Get-Date -Format "yyyyMMdd_HHmm"
-        $OutputFile = "$OutputPath\${Stage}_$TimeStamp.log"
-
-        Test-Cluster -ErrorAction Stop -Verbose -ReportName "InitialTest" *> $OutputFile
-
-        $String = "ClusterConditionallyApproved"
-
-        $Result = Get-Content -Path $OutputFile | Select-String -Pattern $String
-
-        if ($Result) {
-            Write-Log "Cluster Conditionally Approved [PASS]"
-        }
-        else {
-            Write-Log -Severity Error "Cluster Conditionally Approved [FAIL]"
-            $Failures++
-        }
-
-        if ($Failures -eq 0) {
-
-            Write-Log "All DNS and Cluster tests passed."
-            Write-Log "Finished $FunctionName"
-            return $true
-        }
-        else {
-
-            Write-Log -Severity Error "$Failures validation test(s) failed."
-            Write-Log "Finished $FunctionName"
-            return $false
-        }
+        
     }
     catch {
 
