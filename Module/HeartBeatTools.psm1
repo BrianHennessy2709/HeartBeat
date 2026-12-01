@@ -3188,7 +3188,6 @@ function Remove-HeartBeatRouteCSV {
             Write-Log "Route removed successfully."
         }
 
-        Write-Log "Finished $FunctionName"
     }
     catch {
         Write-Log -Severity Error "Function failed"
