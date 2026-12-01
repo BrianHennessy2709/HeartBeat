@@ -1,7 +1,7 @@
 ﻿<#
 
 .FILENAME
-    Cleanup_WSFCHeartBeatCSV.ps1
+    Cleanup_WSFCHeartBeat.ps1
 .DESCRIPTION
     Cleans up modules & scripts for WSFC HeartBeat
 .CHANGE HISTORY
