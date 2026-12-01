@@ -1764,8 +1764,8 @@ function Add-HeartBeatRouteCSV {
         return
         }
 
-    $CsvPath = "C:\WINDOWS\Build\Config\WSFCHeartBeatCSV\HeartBeatNetworks.csv"
-    $RouteNetworks = Import-Csv $CsvPath
+    #$CsvPath = "C:\WINDOWS\Build\Config\WSFCHeartBeatCSV\HeartBeatNetworks.csv"
+    #$RouteNetworks = Import-Csv $CsvPath
 
     try {
 
@@ -1991,7 +1991,7 @@ function Add-HeartBeatRouteCSV {
             Write-Log "Route added successfully."
         }
 
-        Write-Log "Finished $FunctionName"
+        #Write-Log "Finished $FunctionName"
     }
     catch {
         Write-Log -Severity Error "Function failed"
@@ -2005,7 +2005,7 @@ function Add-HeartBeatRouteCSV {
     Write-Log "Finished $FunctionName"
 }
 
-function Write-Log {
+function Write-LogBackup {
 
     <#
     .SYNOPSIS
@@ -3472,4 +3472,42 @@ function Invoke-HeartBeatRollback {
 
     Restore-XHeartbeatClusterNetwork
 
+}
+
+function Write-Log {
+
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$Message,
+
+        [ValidateSet('Information','Warning','Error')]
+        [string]$Severity = 'Information',
+
+        [string]$LogFile = 'C:\Windows\Build\Logs\ClusterHeartBeatScript.log'
+    )
+
+    $Date         = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+    $Server       = $env:COMPUTERNAME
+    $FunctionName = (Get-PSCallStack)[1].FunctionName
+
+    $LogFolder = Split-Path $LogFile -Parent
+
+    if (-not (Test-Path $LogFolder)) {
+        New-Item -Path $LogFolder -ItemType Directory -Force | Out-Null
+    }
+
+    if (-not (Test-Path $LogFile)) {
+        New-Item -Path $LogFile -ItemType File -Force | Out-Null
+    }
+
+    $LogEntry = "$Date`t$Server`t$FunctionName`t$Severity`t$Message"
+
+    switch ($Severity) {
+        'Information' { Write-Host $LogEntry -ForegroundColor Green }
+        'Warning'     { Write-Host $LogEntry -ForegroundColor Yellow }
+        'Error'       { Write-Host $LogEntry -ForegroundColor Red }
+    }
+
+    Add-Content -Path $LogFile -Value $LogEntry
 }
