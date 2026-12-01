@@ -3547,3 +3547,219 @@ function Write-Log {
 
     Add-Content -Path $LogFile -Value $LogEntry
 }
+
+function Invoke-HeartBeatPreTest {
+
+    <#
+    .SYNOPSIS
+    Performs pre-deployment validation checks for HeartBeat cluster network configuration.
+
+    .DESCRIPTION
+    Invoke-HeartBeatPreTest performs a series of prerequisite validation checks
+    before HeartBeat network configuration changes are applied to a cluster node.
+
+    The function verifies:
+
+    - The Failover Cluster service (ClusSvc) is running.
+    - The local server is a member of a Windows Failover Cluster.
+    - DNS A records exist for:
+        - Hostname
+        - Hostname-HB
+        - Hostname-HBX
+    - The cluster passes a Test-Cluster validation check.
+
+    If any prerequisite validation fails, the function logs the failure and
+    terminates before continuing to the next stage.
+
+    The function is intended to identify environmental or configuration issues
+    before HeartBeat deployment, migration, or remediation functions are executed.
+
+    .NOTES
+    Author  : Brian Hennessy
+    Version : 1.0
+
+    Requires:
+    - Failover Clustering PowerShell module
+    - DNS records for hostname, hostname-HB and hostname-HBX
+    - Permission to run Test-Cluster
+
+    Test-Cluster output is written to:
+
+    C:\Windows\Build\Logs\HeartBeatPreTest_yyyyMMdd_HHmm.log
+
+    .EXAMPLE
+    Invoke-HeartBeatPreTest
+
+    Runs all prerequisite validation checks against the local cluster node.
+
+    .EXAMPLE
+    if (Invoke-HeartBeatPreTest) {
+        Write-Host "Pre-validation successful."
+    }
+
+    Runs the validation checks before continuing with additional deployment tasks.
+
+    .OUTPUTS
+    None.
+
+    The function writes status information to the configured logging mechanism
+    using Write-Log.
+    #>
+
+    $FunctionName = $MyInvocation.MyCommand.Name
+
+    Write-Log "Starting $FunctionName"
+
+    try {
+
+        $Failures = 0
+
+        # Verify Cluster Service
+
+        try {
+            $ClusterService = Get-Service ClusSvc -ErrorAction Stop
+
+            if ($ClusterService.Status -eq 'Running') {
+                Write-Log "Cluster Service running [PASS]"
+            }
+            else {
+                Write-Log -Severity Error "Cluster Service not running [FAIL]"
+                $Failures++
+            }
+        }
+        catch {
+            Write-Log -Severity Error "Unable to determine Cluster Service status [FAIL]"
+            Write-Log "Exception : $($_.Exception.Message)"
+            $Failures++
+        }
+
+        # Verify cluster membership
+
+        try {
+            Get-Cluster -ErrorAction Stop | Out-Null
+            Write-Log "Cluster detected [PASS]"
+        }
+        catch {
+            Write-Log -Severity Error "Server is not a cluster node [FAIL]"
+            Write-Log "Exception : $($_.Exception.Message)"
+            $Failures++
+        }
+
+        # Stop here if cluster prerequisites failed
+
+        if ($Failures -gt 0) {
+            Write-Log -Severity Error "$Failures validation test(s) failed."
+            Write-Log "Finished $FunctionName"
+            return $false
+        }
+
+        # DNS Validation
+
+        $CS         = Get-CimInstance Win32_ComputerSystem
+        $Domain     = $CS.Domain
+        $DNSNic     = Get-CimInstance Win32_NetworkAdapterConfiguration | Where-Object { $_.DNSServerSearchOrder -ne $null }
+        $DNSServer  = $DNSNic.DNSServerSearchOrder[0]
+
+        Write-Log "Using DNS server $DNSServer"
+
+        $Records = @(
+            $CS.DNSHostName
+            "$($CS.DNSHostName)-HB"
+            "$($CS.DNSHostName)-HBX"
+        )
+
+        foreach ($Record in $Records) {
+
+            $FQDN = if ($Record -match '\.') {
+                $Record
+            }
+            else {
+                "$Record.$Domain"
+            }
+
+            Write-Log "Testing $Record"
+
+            try {
+
+                $IP = Resolve-DnsName `
+                    -Name $FQDN `
+                    -Type A `
+                    -DnsOnly `
+                    -Server $DNSServer `
+                    -ErrorAction Stop |
+                    Select-Object -First 1 -ExpandProperty IPAddress
+
+                if (-not $IP) {
+                    throw "No IPv4 A record returned for $FQDN"
+                }
+
+                Write-Log "Resolved to $IP"
+
+            }
+            catch {
+
+                Write-Log -Severity Error "FAIL - DNS resolution failed"
+                Write-Log "Exception : $($_.Exception.Message)"
+
+                $Failures++
+            }
+        }
+
+        # Stop before Test-Cluster if DNS validation failed
+
+        if ($Failures -gt 0) {
+            Write-Log -Severity Error "$Failures validation test(s) failed."
+            Write-Log "Finished $FunctionName"
+            return $false
+        }
+
+        # Run Test-Cluster
+
+        $Stage = "HeartBeatPreTest"
+        [string]$OutputPath = "C:\Windows\Build\Logs"
+
+        if (-not (Test-Path $OutputPath)) {
+            New-Item -Path $OutputPath -ItemType Directory -Force | Out-Null
+        }
+
+        $TimeStamp  = Get-Date -Format "yyyyMMdd_HHmm"
+        $OutputFile = "$OutputPath\${Stage}_$TimeStamp.log"
+
+        Test-Cluster -ErrorAction Stop -Verbose -ReportName "InitialTest" *> $OutputFile
+
+        $String = "ClusterConditionallyApproved"
+
+        $Result = Get-Content -Path $OutputFile | Select-String -Pattern $String
+
+        if ($Result) {
+            Write-Log "Cluster Conditionally Approved [PASS]"
+        }
+        else {
+            Write-Log -Severity Error "Cluster Conditionally Approved [FAIL]"
+            $Failures++
+        }
+
+        if ($Failures -eq 0) {
+
+            Write-Log "All DNS and Cluster tests passed."
+            Write-Log "Finished $FunctionName"
+            return $true
+        }
+        else {
+
+            Write-Log -Severity Error "$Failures validation test(s) failed."
+            Write-Log "Finished $FunctionName"
+            return $false
+        }
+    }
+    catch {
+
+        Write-Log "Function failed"
+        Write-Log "Exception : $($_.Exception.Message)"
+        Write-Log "Line      : $($_.InvocationInfo.ScriptLineNumber)"
+        Write-Log "Statement : $($_.InvocationInfo.Line.Trim())"
+
+        Write-Log "Finished $FunctionName"
+        return $false
+    }
+}
