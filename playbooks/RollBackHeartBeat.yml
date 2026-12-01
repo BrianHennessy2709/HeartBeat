@@ -1,5 +1,5 @@
 ---
-- name: Deploy HeartBeat Configuration
+- name: Rollback HeartBeat Configuration
   hosts: cluster_nodes
   gather_facts: no
 
@@ -7,35 +7,53 @@
 
     - name: Create PowerShell module directory
       win_file:
-        path: C:\Windows\Build\Modules\WSFCHeartBeatCSV
+        path: C:\Windows\Build\Modules\WSFCHeartBeat
         state: directory
 
     - name: Create PowerShell module directory
       win_file:
-        path: C:\Windows\Build\Config\WSFCHeartBeatCSV
+        path: C:\Windows\Build\Config\WSFCHeartBeat
         state: directory
 
     - name: Copy module file
       win_copy:
         src: /home/hcsadmin/ansible/HeartBeat/Module/HeartBeatTools.psm1
-        dest: C:\Windows\Build\Modules\WSFCHeartBeatCSV\HeartBeatTools.psm1
+        dest: C:\Windows\Build\Modules\WSFCHeartBeat\HeartBeatTools.psm1
 
     - name: Copy module manifest
       win_copy:
         src: /home/hcsadmin/ansible/HeartBeat/Module/HeartBeatTools.psd1
-        dest: C:\Windows\Build\Modules\WSFCHeartBeatCSV\HeartBeatTools.psd1
+        dest: C:\Windows\Build\Modules\WSFCHeartBeat\HeartBeatTools.psd1
 
     - name: Copy network CSV
       win_copy:
         src: /home/hcsadmin/ansible/HeartBeat/Config/HeartBeatNetworks.CSV
-        dest: C:\Windows\Build\Config\WSFCHeartBeatCSV\HeartBeatNetworks.csv
+        dest: C:\Windows\Build\Config\WSFCHeartBeat\HeartBeatNetworks.csv
 
-    - name: Execute deployment
+- name: Enable L2 HeartBeat Adapter
+  hosts: cluster_nodes
+  gather_facts: no
+
+  tasks:
+
+    - name: Enable Adapter
+      ansible.windows.win_powershell:
+         script: |
+            Import-Module C:\Windows\Build\Modules\WSFCHeartBeat\HeartBeatTools.psd1 -Force            
+            Enable-OldHeartBeatNIC
+
+- name: Execute Rollback
+  hosts: cluster_nodes
+  gather_facts: no
+  #serial: 1
+
+  tasks:
+
+    - name: Execute Rollback
       ansible.windows.win_powershell:
         script: |          
-          Import-Module C:\Windows\Build\Modules\WSFCHeartBeatCSV\HeartBeatTools.psd1 -Force
-
-          Test-HeartBeatDNS
+          Import-Module C:\Windows\Build\Modules\WSFCHeartBeat\HeartBeatTools.psd1 -Force
+          
           Invoke-HeartBeatRollback          
 
       register: deployment_result

@@ -11,10 +11,10 @@
 #>
 
 #Clear Script Folder
-Remove-Item -Path C:\Windows\Build\Scripts\WSFCHeartBeatCSV -Recurse -Force
+Remove-Item -Path C:\Windows\Build\Scripts\WSFCHeartBeat -Recurse -Force
 
 #Clear Modules Folder
-Remove-Item -Path C:\Windows\Build\Modules\WSFCHeartBeatCSV -Recurse -Force
+Remove-Item -Path C:\Windows\Build\Modules\WSFCHeartBeat -Recurse -Force
 
 #Clear Config Folder
-Remove-Item -Path C:\Windows\Build\Config\WSFCHeartBeatCSV -Recurse -Force
+Remove-Item -Path C:\Windows\Build\Config\WSFCHeartBeat -Recurse -Force

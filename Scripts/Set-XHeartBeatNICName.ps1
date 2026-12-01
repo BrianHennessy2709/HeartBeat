@@ -6,20 +6,20 @@
     Renames the Stretched Heartbeat adapter network alias name
 .CHANGE HISTORY
     VERION | DATE   | AUTHOR | DETIALS
-    0.1    | NOV 26 | BH     | TEST
+    1.0   | NOV 26 | BH     | TEST
 
 #>
 
 ###########################################################################################
-# Set Script details and Import Modules
+# Import HeartBeatTools Module
+###########################################################################################
 
-$BuildModulePath = "C:\Windows\Build\Modules"
+$ModulePath = "C:\Windows\Build\Modules\WSFCHeartBeat\HeartBeatTools.psd1"
 
-foreach ($Module in (Get-ChildItem -Path $BuildModulePath -Include '*.psm1' -Recurse)){
+Import-Module $ModulePath -Force
 
-        Import-Module $Module -Force
-
-        }
+###########################################################################################
+# Execute Function
 ###########################################################################################
 
 Set-XHeartBeatNICName

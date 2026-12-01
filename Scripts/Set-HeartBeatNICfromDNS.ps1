@@ -11,14 +11,15 @@
 #>
 
 ###########################################################################################
-# Set Script details and Import Modules
-
-$BuildModulePath = "C:\Windows\Build\Modules"
-
-foreach ($Module in (Get-ChildItem -Path $BuildModulePath -Include '*.psm1' -Recurse)){
-
-        Import-Module $Module -Force
-
-        }
+# Import HeartBeatTools Module
 ###########################################################################################
+
+$ModulePath = "C:\Windows\Build\Modules\WSFCHeartBeat\HeartBeatTools.psd1"
+
+Import-Module $ModulePath -Force
+
+###########################################################################################
+# Execute Function
+###########################################################################################
+
 Set-HeartBeatNICfromDNS

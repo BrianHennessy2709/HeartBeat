@@ -1,0 +1,93 @@
+---
+- name: Update HeartBeat repository
+  hosts: localhost
+  connection: local
+  gather_facts: no  
+
+  tasks:
+    - name: Pull latest code from GitHub
+      git:
+        repo: "https://github.com/BrianHennessy2709/HeartBeat.git"
+        dest: "/home/hcsadmin/ansible/HeartBeat"
+        version: "main"
+        update: yes
+        force: yes
+
+- name: Copy HeartBeat Configuration
+  hosts: cluster_nodes
+  gather_facts: no
+
+  tasks:
+
+    - name: Create Build Module directory
+      win_file:
+        path: C:\Windows\Build\Modules\WSFCHeartBeat
+        state: directory
+
+    - name: Create Build Config directory
+      win_file:
+        path: C:\Windows\Build\Config\WSFCHeartBeat
+        state: directory
+
+    - name: Create Build config directory
+      win_file:
+        path: C:\Windows\Build\Scripts\WSFCHeartBeat
+        state: directory
+
+    - name: Copy HeartBeat Module file
+      win_copy:
+        src: /home/hcsadmin/ansible/HeartBeat/Module/HeartBeatTools.psm1
+        dest: C:\Windows\Build\Modules\WSFCHeartBeat\HeartBeatTools.psm1
+
+    - name: Copy HeartBeat Module manifest
+      win_copy:
+        src: /home/hcsadmin/ansible/HeartBeat/Module/HeartBeatTools.psd1
+        dest: C:\Windows\Build\Modules\WSFCHeartBeat\HeartBeatTools.psd1
+
+    - name: Copy Network CSV
+      win_copy:
+        src: /home/hcsadmin/ansible/HeartBeat/Config/HeartBeatNetworks.CSV
+        dest: C:\Windows\Build\Config\WSFCHeartBeat\HeartBeatNetworks.csv
+
+    - name: Copy Cleanup Script
+      win_copy:
+        src: /home/hcsadmin/ansible/HeartBeat/Scripts/Cleanup_WSFCHeartBeat.ps1
+        dest: C:\Windows\Build\Scripts\WSFCHeartBeat\Cleanup_WSFCHeartBeat.ps1
+
+- name: Deploy HeartBeat Configuration
+  hosts: cluster_nodes
+  gather_facts: no
+  #serial: 1
+
+  tasks:
+
+    - name: Execute Deployment
+      ansible.windows.win_powershell:
+        script: |
+          Import-Module C:\Windows\Build\Modules\WSFCHeartBeat\HeartBeatTools.psd1 -Force
+
+          Invoke-HeartBeatDeployment          
+
+- name: Test HeartBeat Configuration
+  hosts: cluster_nodes
+  gather_facts: no
+
+  tasks:
+
+    - name: Test Heartbeat connectivity
+      ansible.windows.win_powershell:
+         script: |
+            Import-Module C:\Windows\Build\Modules\WSFCHeartBeat\HeartBeatTools.psd1 -Force
+            Test-HeartBeatDNSAllNode
+            #Disable-OldHeartBeatNIC
+
+    - name: Execute Cleanup
+      ansible.windows.win_powershell:
+         script: |
+            C:\Windows\Build\Scripts\WSFCHeartBeat\Cleanup_WSFCHeartBeat.ps1
+
+      register: deployment_result
+
+    - name: Show Output
+      debug:
+        var: deployment_result.output
