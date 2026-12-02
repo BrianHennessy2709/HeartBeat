@@ -3939,6 +3939,14 @@ function Invoke-HeartBeatPostTest {
         $TimeStamp  = Get-Date -Format "yyyyMMdd_HHmm"
         $OutputFile = "$OutputPath\${Stage}_$TimeStamp.log"
 
+        Write-Log "Running as $(whoami)"
+
+        $Principal = New-Object Security.Principal.WindowsPrincipal(
+            [Security.Principal.WindowsIdentity]::GetCurrent()
+        )
+
+        Write-Log "IsAdmin: $($Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
+
         Test-Cluster -ErrorAction Stop -Verbose -ReportName "PostTest" *> $OutputFile
 
         $String = "ClusterConditionallyApproved"
