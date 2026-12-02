@@ -3991,7 +3991,7 @@ function Invoke-HeartBeatPostTest {
         #[string]$OutputPath = "C:\Windows\Build\Logs"
 
         #if (-not (Test-Path $OutputPath)) {
-            New-Item -Path $OutputPath -ItemType Directory -Force | Out-Null
+        #    New-Item -Path $OutputPath -ItemType Directory -Force | Out-Null
         #}
 
         #$TimeStamp  = Get-Date -Format "yyyyMMdd_HHmm"
