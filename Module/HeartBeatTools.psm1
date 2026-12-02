@@ -3601,7 +3601,7 @@ function Write-Log {
             }
 
     #Write Message to log
-    Write-EventLog -LogName $LogName -Source $TaskType -EventId $EventID -EntryType $Severity -Message "$($TaskType): $Message"
+    Write-EventLog -LogName $LogName -Source $TaskType -EventId $EventID -EntryType $Severity -Message "$($FunctionName): $Message"
     #New-HeartBeatEvent -TaskName $TaskName -TaskID $TakID -Message $Message -EventID $EventID -TaskType $TaskType
     Add-Content -Path $LogFile -Value $LogEntry
 }
