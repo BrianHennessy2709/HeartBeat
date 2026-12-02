@@ -3584,10 +3584,10 @@ function Write-Log {
     if((Get-EventLog -List).Log -notcontains $LogName)
 
         {
-        Write-Host "Eventlog: $LogName does NOT exist"
-        Write-Host "Creating Eventlog: $LogName"
-        Write-Host "MaximumSize: 100MB"
-        Write-Host "Retention: Overwrite Events As Needed"
+        Write-Log "Eventlog: $LogName does NOT exist"
+        Write-Log "Creating Eventlog: $LogName"
+        Write-Log "MaximumSize: 100MB"
+        Write-Log "Retention: Overwrite Events As Needed"
         New-EventLog -LogName $LogName -Source $TaskType -ErrorAction Stop
         Limit-EventLog -LogName $LogName -MaximumSize 100MB -OverflowAction OverwriteAsNeeded
         }
@@ -3595,8 +3595,8 @@ function Write-Log {
     #If EventSource does not exist, create it
         if(([System.Diagnostics.EventLog]::SourceExists($TaskType)) -eq $false)
             {
-            Write-Host "EventSource: $TaskType doe NOT exit"
-            Write-Host "Creating EventSource: $TaskType"
+            Write-Log "EventSource: $TaskType doe NOT exit"
+            Write-Log "Creating EventSource: $TaskType"
             [System.Diagnostics.EventLog]::CreateEventSource($TaskType, $LogName)
             }
 
