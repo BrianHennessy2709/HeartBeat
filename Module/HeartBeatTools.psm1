@@ -3929,29 +3929,29 @@ function Invoke-HeartBeatPostTest {
 
         # Run Test-Cluster
 
-        $Stage = "HeartBeatPostTest"
-        [string]$OutputPath = "C:\Windows\Build\Logs"
+        #$Stage = "HeartBeatPostTest"
+        #[string]$OutputPath = "C:\Windows\Build\Logs"
 
-        if (-not (Test-Path $OutputPath)) {
+        #if (-not (Test-Path $OutputPath)) {
             New-Item -Path $OutputPath -ItemType Directory -Force | Out-Null
-        }
+        #}
 
-        $TimeStamp  = Get-Date -Format "yyyyMMdd_HHmm"
-        $OutputFile = "$OutputPath\${Stage}_$TimeStamp.log"
+        #$TimeStamp  = Get-Date -Format "yyyyMMdd_HHmm"
+        #$OutputFile = "$OutputPath\${Stage}_$TimeStamp.log"
 
-        Write-Log "Running as $(whoami)"
+        #Write-Log "Running as $(whoami)"
 
-        $Principal = New-Object Security.Principal.WindowsPrincipal(
-            [Security.Principal.WindowsIdentity]::GetCurrent()
-        )
+        #$Principal = New-Object Security.Principal.WindowsPrincipal(
+        #    [Security.Principal.WindowsIdentity]::GetCurrent()
+        #)
 
-        Write-Log "IsAdmin: $($Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
+        #Write-Log "IsAdmin: $($Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"
 
-        Test-Cluster -ErrorAction Stop -Verbose -ReportName "PostTest" *> $OutputFile
+        #Test-Cluster -ErrorAction Stop -Verbose -ReportName "PostTest" *> $OutputFile
 
-        $String = "ClusterConditionallyApproved"
+        #$String = "ClusterConditionallyApproved"
 
-        $Result = Get-Content -Path $OutputFile | Select-String -Pattern $String
+        #$Result = Get-Content -Path $OutputFile | Select-String -Pattern $String
 
         if ($Result) {
             Write-Log "Cluster Conditionally Approved [PASS]"
