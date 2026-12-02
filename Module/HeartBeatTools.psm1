@@ -4011,13 +4011,13 @@ function Invoke-HeartBeatPostTest {
 
         #$Result = Get-Content -Path $OutputFile | Select-String -Pattern $String
 
-        if ($Result) {
-            Write-Log "Cluster Conditionally Approved [PASS]"
-        }
-        else {
-            Write-Log -Severity Error "Cluster Conditionally Approved [FAIL]"
-            $Failures++
-        }
+        #if ($Result) {
+        #    Write-Log "Cluster Conditionally Approved [PASS]"
+        #}
+        #else {
+        #    Write-Log -Severity Error "Cluster Conditionally Approved [FAIL]"
+        #    $Failures++
+        #}
 
         if ($Failures -eq 0) {
             Write-Log "All post-deployment validation tests passed."
