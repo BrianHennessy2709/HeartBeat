@@ -3789,3 +3789,184 @@ using Write-Log.
         return $false
     }
 }
+
+function Invoke-HeartBeatPostTest {
+
+    <#
+    .SYNOPSIS
+    Performs post-deployment validation checks for HeartBeat cluster network configuration.
+
+    .DESCRIPTION
+    Invoke-HeartBeatPostTest performs a series of validation checks after
+    HeartBeat network configuration changes have been applied to a cluster node.
+
+    The function verifies:
+
+    - The Failover Cluster service (ClusSvc) is running.
+    - The local server is a member of a Windows Failover Cluster.
+    - The Hostname-HB DNS A record exists and resolves successfully.
+    - The cluster passes a Test-Cluster validation check.
+
+    If any validation fails, the function logs the failure and terminates.
+
+    The function is intended to provide assurance that HeartBeat network
+    configuration changes have completed successfully and that the cluster
+    remains healthy following deployment.
+
+    .NOTES
+    Author  : Brian Hennessy
+    Version : 1.0
+
+    Requires:
+    - Failover Clustering PowerShell module
+    - DNS record for Hostname-HB
+    - Permission to run Test-Cluster
+
+    Test-Cluster output is written to:
+
+    C:\Windows\Build\Logs\HeartBeatPostTest_yyyyMMdd_HHmm.log
+
+    .EXAMPLE
+    Invoke-HeartBeatPostTest
+
+    Runs post-deployment validation checks against the local cluster node.
+
+    .OUTPUTS
+    None.
+
+    The function writes status information to the configured logging mechanism
+    using Write-Log.
+    #>
+
+    $FunctionName = $MyInvocation.MyCommand.Name
+
+    Write-Log "Starting $FunctionName"
+
+    try {
+
+        $Failures = 0
+
+        # Verify Cluster Service
+
+        try {
+            $ClusterService = Get-Service ClusSvc -ErrorAction Stop
+
+            if ($ClusterService.Status -eq 'Running') {
+                Write-Log "Cluster Service running [PASS]"
+            }
+            else {
+                Write-Log -Severity Error "Cluster Service not running [FAIL]"
+                $Failures++
+            }
+        }
+        catch {
+            Write-Log -Severity Error "Unable to determine Cluster Service status [FAIL]"
+            Write-Log "Exception : $($_.Exception.Message)"
+            $Failures++
+        }
+
+        # Verify cluster membership
+
+        try {
+            Get-Cluster -ErrorAction Stop | Out-Null
+            Write-Log "Cluster detected [PASS]"
+        }
+        catch {
+            Write-Log -Severity Error "Server is not a cluster node [FAIL]"
+            Write-Log "Exception : $($_.Exception.Message)"
+            $Failures++
+        }
+
+        if ($Failures -gt 0) {
+            Write-Log -Severity Error "$Failures validation test(s) failed."
+            Write-Log "Finished $FunctionName"
+            return
+        }
+
+        # DNS Validation
+
+        $CS        = Get-CimInstance Win32_ComputerSystem
+        $Domain    = $CS.Domain
+        $DNSNic    = Get-CimInstance Win32_NetworkAdapterConfiguration | Where-Object { $_.DNSServerSearchOrder -ne $null }
+        $DNSServer = $DNSNic.DNSServerSearchOrder[0]
+
+        $Record = "$($CS.DNSHostName)-HB"
+
+        $FQDN = "$Record.$Domain"
+
+        Write-Log "Testing $Record"
+
+        try {
+
+            $IP = Resolve-DnsName `
+                -Name $FQDN `
+                -Type A `
+                -DnsOnly `
+                -Server $DNSServer `
+                -ErrorAction Stop |
+                Select-Object -First 1 -ExpandProperty IPAddress
+
+            if (-not $IP) {
+                throw "No IPv4 A record returned for $FQDN"
+            }
+
+            Write-Log "Resolved to $IP"
+
+        }
+        catch {
+
+            Write-Log -Severity Error "FAIL - DNS resolution failed"
+            Write-Log "Exception : $($_.Exception.Message)"
+
+            $Failures++
+        }
+
+        if ($Failures -gt 0) {
+            Write-Log -Severity Error "$Failures validation test(s) failed."
+            Write-Log "Finished $FunctionName"
+            return
+        }
+
+        # Run Test-Cluster
+
+        $Stage = "HeartBeatPostTest"
+        [string]$OutputPath = "C:\Windows\Build\Logs"
+
+        if (-not (Test-Path $OutputPath)) {
+            New-Item -Path $OutputPath -ItemType Directory -Force | Out-Null
+        }
+
+        $TimeStamp  = Get-Date -Format "yyyyMMdd_HHmm"
+        $OutputFile = "$OutputPath\${Stage}_$TimeStamp.log"
+
+        Test-Cluster -ErrorAction Stop -Verbose -ReportName "PostTest" *> $OutputFile
+
+        $String = "ClusterConditionallyApproved"
+
+        $Result = Get-Content -Path $OutputFile | Select-String -Pattern $String
+
+        if ($Result) {
+            Write-Log "Cluster Conditionally Approved [PASS]"
+        }
+        else {
+            Write-Log -Severity Error "Cluster Conditionally Approved [FAIL]"
+            $Failures++
+        }
+
+        if ($Failures -eq 0) {
+            Write-Log "All post-deployment validation tests passed."
+        }
+        else {
+            Write-Log -Severity Error "$Failures validation test(s) failed."
+        }
+    }
+    catch {
+
+        Write-Log "Function failed"
+        Write-Log "Exception : $($_.Exception.Message)"
+        Write-Log "Line      : $($_.InvocationInfo.ScriptLineNumber)"
+        Write-Log "Statement : $($_.InvocationInfo.Line.Trim())"
+    }
+
+    Write-Log "Finished $FunctionName"
+}
