@@ -3548,7 +3548,7 @@ function Write-Log {
         [Parameter(Mandatory = $false)]
         [string]$TaskName = "HeartBeat",
         [Parameter(Mandatory = $false)]
-        [string]$TakID = "<none>",
+        [string]$TaskID = "<none>",
         [Parameter(Mandatory = $false)]
         [string]$EventID = "1000",
 
