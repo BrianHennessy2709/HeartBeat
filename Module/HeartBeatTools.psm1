@@ -3512,10 +3512,45 @@ function Invoke-HeartBeatRollback {
 
 function Write-Log {
 
+    <#
+    .SYNOPSIS
+    Writes log entries to screen and file.
+
+    .DESCRIPTION
+    Creates timestamped log entries and records them to a text
+    log file while also displaying coloured console output.
+
+    .PARAMETER Message
+    Message to record.
+
+    .PARAMETER Severity
+    Log severity level.
+
+    .PARAMETER LogFile
+    Destination log file.
+
+    .EXAMPLE
+    Write-Log -Message "Starting validation"
+
+    .EXAMPLE
+    Write-Log -Message "DNS lookup failed" -Severity Error
+
+    #>
+
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
         [string]$Message,
+        [Parameter(Mandatory = $false)]
+        [string]$LogName = "ServerLifeCycle",
+        [Parameter(Mandatory = $false)]
+        [string]$TaskType = "HeartBeat",
+        [Parameter(Mandatory = $false)]
+        [string]$TaskName = "HeartBeat",
+        [Parameter(Mandatory = $false)]
+        [string]$TakID = "<none>",
+        [Parameter(Mandatory = $false)]
+        [string]$EventID = "1000",
 
         [ValidateSet('Information','Warning','Error')]
         [string]$Severity = 'Information',
@@ -3545,6 +3580,29 @@ function Write-Log {
         'Error'       { Write-Host $LogEntry -ForegroundColor Red }
     }
 
+    #If Log does not exist, create it
+    if((Get-EventLog -List).Log -notcontains $LogName)
+
+        {
+        Write-Host "Eventlog: $LogName does NOT exist"
+        Write-Host "Creating Eventlog: $LogName"
+        Write-Host "MaximumSize: 100MB"
+        Write-Host "Retention: Overwrite Events As Needed"
+        New-EventLog -LogName $LogName -Source $TaskType -ErrorAction Stop
+        Limit-EventLog -LogName $LogName -MaximumSize 100MB -OverflowAction OverwriteAsNeeded
+        }
+
+    #If EventSource does not exist, create it
+        if(([System.Diagnostics.EventLog]::SourceExists($TaskType)) -eq $false)
+            {
+            Write-Host "EventSource: $TaskType doe NOT exit"
+            Write-Host "Creating EventSource: $TaskType"
+            [System.Diagnostics.EventLog]::CreateEventSource($TaskType, $LogName)
+            }
+
+    #Write Message to log
+    Write-EventLog -LogName $LogName -Source $TaskType -EventId $EventID -EntryType $Severity -Message "$($TaskType): $Message"
+    #New-HeartBeatEvent -TaskName $TaskName -TaskID $TakID -Message $Message -EventID $EventID -TaskType $TaskType
     Add-Content -Path $LogFile -Value $LogEntry
 }
 
